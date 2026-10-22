@@ -25,6 +25,7 @@ namespace RyLib
         private const int HaloGrow = 6;
 
         private static readonly Dictionary<Sprite, Sprite> Halos = new Dictionary<Sprite, Sprite>();
+        private static readonly Dictionary<Sprite, Sprite> Inverse = new Dictionary<Sprite, Sprite>();
 
         private static Sprite _circle;
         private static Sprite _ring;
@@ -364,6 +365,28 @@ namespace RyLib
             halo = Publish("RyLib Halo " + icon.name, pixels, HaloSize);
             Halos[icon] = halo;
             return halo;
+        }
+
+        public static Sprite Inverted(Sprite icon)
+        {
+            if (icon == null) return null;
+
+            Sprite inverted;
+            if (Inverse.TryGetValue(icon, out inverted) && inverted != null) return inverted;
+
+            Texture2D texture = icon.texture;
+            if (texture == null || !texture.isReadable || texture.width != Size || texture.height != Size) return null;
+
+            Color32[] pixels = texture.GetPixels32();
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                byte light = (byte)(255 - pixels[i].r);
+                pixels[i] = new Color32(light, light, light, pixels[i].a);
+            }
+
+            inverted = Publish("RyLib Inverted " + icon.name, pixels);
+            Inverse[icon] = inverted;
+            return inverted;
         }
 
         private static Texture2D MakeGrid()

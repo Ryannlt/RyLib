@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.0
+
+- **Ships on map pages.**
+  - Ships and boats show with the game's icon for their type, in their owner's color.
+  - A captured ship changes color.
+  - Players aboard are hidden and listed when the ship is selected.
+  - Admins get Go To, Bring Ship, Move Ship and Remove Ship.
+  - `[Map] ShowShips` and `[Map] HideCrew` turn these off.
+- **Map pages without an rc login.** `HeaderTab.MapPage` has an overload with `adminOnly`. Without an `rc login`
+  the page shows only the viewer's own team and no actions.
+- **Team filter.** Admins can show both teams or one team on a map page.
+- **Header width.** Header tabs no longer stretch across the bar. Each takes at most one sixth of it, lined up
+  from the left.
+- **Tooltips.** Hovering over a section control or row label shows its config description. `Section.Button` and
+  `Section.ConfirmButton` have overloads that take a tooltip.
+- **Privateer icons** on map pages are black with a white outline. `Factions.Dark` reports factions like this.
+- **Long names** in the map side panel shrink to fit.
+- **Cleaner map image.** Ship models, smoke and other particle effects are hidden while the image is taken.
+
 ## 1.1.1
 
 - **World rings follow the ground** instead of floating at the height of the mark. On a bridge or floor above the

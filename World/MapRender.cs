@@ -396,6 +396,7 @@ namespace RyLib
             }
 
             HideMovers(scene);
+            HideEffects(scene);
 
             Terrain[] terrains = Terrain.activeTerrains;
             for (int i = 0; i < terrains.Length; i++)
@@ -476,11 +477,39 @@ namespace RyLib
                 {
                     for (int i = 0; i < ships.Count; i++)
                     {
-                        if (ships[i] != null) Hide(scene, ships[i].ShipObject);
+                        RoundShipRepresentation ship = ships[i];
+                        if (ship == null || ship.ShipObject == null) continue;
+
+                        Hide(scene, ship.ShipObject);
+
+                        SmoothMover smoother = ship.ShipObject.GetComponent<SmoothMover>();
+                        if (smoother != null && smoother.smoothedBody != null) Hide(scene, smoother.smoothedBody.gameObject);
+
+                        ShipCommon common = ship.ShipCommon;
+                        if (common != null && common.walkablePlatformColliderGroup != null)
+                        {
+                            Hide(scene, common.walkablePlatformColliderGroup.dynamicColliderObject);
+                        }
                     }
 
                     ships.Release();
                 }
+            }
+        }
+
+        private static void HideEffects(Scene scene)
+        {
+            Renderer[] renderers = UnityEngine.Object.FindObjectsOfType<Renderer>();
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer renderer = renderers[i];
+                if (renderer == null || !renderer.enabled) continue;
+
+                string type = renderer.GetType().Name;
+                if (type != "ParticleSystemRenderer" && type != "TrailRenderer") continue;
+
+                renderer.enabled = false;
+                scene.Hidden.Add(renderer);
             }
         }
 

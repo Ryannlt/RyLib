@@ -485,7 +485,7 @@ namespace RyLib
             text.overflowMode = TextOverflowModes.Ellipsis;
             text.alignment = TextAlignmentOptions.MidlineLeft;
             text.color = LabelColor;
-            text.raycastTarget = false;
+            text.raycastTarget = true;
 
             LayoutElement nameSize = name.AddComponent<LayoutElement>();
             nameSize.minWidth = LabelWidth;

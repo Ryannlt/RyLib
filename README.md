@@ -21,7 +21,7 @@ with them.
 | [Key hints](#key-hints) | Entries in the free roam and spectating key bars. |
 | [World marks](#world-marks) | Rings, beams, labels and a glow visible through walls, on players or positions. |
 | [Minimap marks](#minimap-marks) | Markers on the game's minimap. |
-| [Map pages](#map-pages) | An overhead image of the battle with every player drawn by class and faction. |
+| [Map pages](#map-pages) | An overhead image of the battle with every player drawn by class and faction, and every ship by type. |
 | [Helpers](#helpers) | Faction colors, game icons in TextMeshPro text, and stock icon names. |
 
 ## Using RyLib in a mod
@@ -30,7 +30,7 @@ Reference `RyLib.dll`, add the dependency, and register in your plugin's `Awake`
 
 ```csharp
 [BepInPlugin(Guid, "MyMod", "1.0.0")]
-[BepInDependency(RyLib.RyLibPlugin.Guid, "1.1.1")]
+[BepInDependency(RyLib.RyLibPlugin.Guid, "1.2.0")]
 public class MyMod : BaseUnityPlugin
 {
     public const string Guid = "com.example.mymod";
@@ -42,7 +42,7 @@ public class MyMod : BaseUnityPlugin
 }
 ```
 
-Add `"Ryanlt-RyLib-1.1.1"` to the dependencies in `manifest.json`.
+Add `"Ryanlt-RyLib-1.2.0"` to the dependencies in `manifest.json`.
 
 ### Conventions
 
@@ -65,6 +65,7 @@ ModTab    PMenu.ModTab(string owner, string name, string icon = null, bool admin
 HeaderTab PMenu.Header(string owner, string name, string icon = null)
 Page      HeaderTab.Page(string owner, string name, string icon = null, bool adminOnly = true, Func<bool> visible = null)
 Page      HeaderTab.MapPage(string owner, string name, string icon = null, Func<bool> visible = null)
+Page      HeaderTab.MapPage(string owner, string name, string icon, Func<bool> visible, bool adminOnly)
 bool      ModTab.Section(string owner, string title, Action<Section> build)
 bool      Page.Section(string owner, string title, Action<Section> build)
 bool      PMenu.StockTabVisible(string owner, StockTab tab, Func<bool> visible)
@@ -83,13 +84,16 @@ tab.Section(Guid, "Display", section =>
 ```
 
 `PMenu.Header` adds a header tab of your own after the game's tabs. The game's tab names are reserved: `Players`,
-`Rules`, `Admin`, `Maps`, `Kill Log` and `Artillery`. RyLib sizes every header label and icon to fit the bar,
-including the game's.
+`Rules`, `Admin`, `Maps`, `Kill Log` and `Artillery`. Every header tab, the game's included, gets an equal share
+of the bar and at most one sixth of its width. The tabs line up from the left. RyLib sizes every header label and
+icon to fit its tab.
 
 A header tab holds pages. `Page` holds sections and `MapPage` holds a map. A header with more than one page shows
 a row of icon buttons for switching between them. A header with no visible pages is hidden.
 
-Pages and mod tabs with `adminOnly` set show only after the server accepts an `rc login`.
+Pages and mod tabs with `adminOnly` set show only after the server accepts an `rc login`. `MapPage` is admin
+only unless the second overload is called with `adminOnly` set to `false`. See [Map pages](#map-pages) for what
+a player without an `rc login` sees.
 
 Section pages and the Mods tab use the header of the game's Admin tab, with the title in capitals between two
 gold bars. Each section starts with its title in capitals and a divider line across the rest of the row.
@@ -109,7 +113,9 @@ void Toggle(string label, ConfigEntry<bool> entry, string icon = null)
 void Cycle<T>(string label, ConfigEntry<T> entry, Func<T, string> text = null, Func<T, bool> isOn = null, string icon = null)
 void Stepper(string label, ConfigEntry<float> entry, float step, string format = "0.00", string icon = null)
 void Button(string label, Action onClick, string icon = null)
+void Button(string label, Action onClick, string icon, string tooltip)
 void ConfirmButton(string label, Action onClick, string icon = null)
+void ConfirmButton(string label, Action onClick, string icon, string tooltip)
 ```
 
 Rows, each a label with a control drawn in the style of the game's Admin tab:
@@ -139,6 +145,9 @@ Buttons sit in a grid at the top of the section and rows are listed below it. If
 be found, a `Slider` becomes a `Stepper`, a `Dropdown` becomes a `Cycle` and a `TextField` is left out.
 
 `icon` is the name of any sprite the game has loaded. `StockIcon` has some of them.
+
+Hovering over a control or a row's label for a moment shows a tooltip with the description given to
+`Config.Bind`. Buttons show the `tooltip` passed to them. A control with no description has no tooltip.
 
 ### Players tab bar
 
@@ -243,17 +252,52 @@ draws each player as their class icon in their faction's color. The icons come f
 class icons, the minimap officer marker and ability icons.
 
 The image covers the terrains that hold the spawns and capture points, so decoration terrains around a map are
-left out. Players, horses and ships are hidden while the image is taken. **Battle Area** frames the live spawn
-positions and capture points, read each time it is pressed. **Whole Map** shows the full image.
+left out. Players, horses, ships, smoke and other particle effects are hidden while the image is taken.
+**Battle Area** frames the live spawn positions and capture points, read each time it is pressed. **Whole Map**
+shows the full image.
 
 The side panel has:
 
 - A legend of the classes each faction can spawn, with live counts.
 - A search box that filters the icons.
 - Zoom and pan.
+- A team filter that cycles between both teams and each team on its own. It shows only with an `rc login`.
 - For the selected player, Spectate, Go To, Bring, Teleport To, Slay and every mod's player row actions.
 
 Teleport To and Teleport Me wait for a click on the map before teleporting.
+
+#### Ships
+
+Ships and boats are drawn with the game's icon for their type, in the color of the faction that owns them. A
+captured ship changes to its new owner's color. Players and ships of a faction with a very dark color, such as
+the Privateers, are drawn black with a white outline. A sinking ship is drawn faded. The tooltip shows the ship's
+name, type, owner and crew count, and when it applies, the faction it was captured from and the false colors it
+is flying.
+
+Players aboard a ship are hidden from the map and still counted in the legend. Clicking a ship selects it:
+
+| Button | Effect |
+| --- | --- |
+| Go To | Moves your free flight camera above the ship. While you are alive, teleports you to the ship's spawn point. |
+| Bring Ship | Moves the ship to your camera, or to you while you are alive, with `rc teleportShips`. |
+| Move Ship | Waits for a click on water and moves the ship there. Shows only in free flight. |
+| Remove Ship | Removes the ship and its crew with `rc removeShips`. Needs a second click within four seconds. |
+
+Under the buttons is the crew list. Click a crew member to open their player actions. **Back to Ship** returns
+to the ship.
+
+#### Without an rc login
+
+A map page made with `adminOnly` set to `false` shows to every player. Without an `rc login` it shows only the
+viewer's own team:
+
+- Players and ships of the viewer's faction. Nothing shows until the viewer joins a team.
+- Counts for the viewer's team only.
+- Layer marks attached to the viewer's teammates. Marks placed at a position are not drawn.
+- The crew list of the viewer's own ships, without enemy boarders.
+- No action buttons and no team filter.
+
+This is enforced by RyLib whatever a map layer adds.
 
 A map layer adds marks to the map:
 
@@ -274,11 +318,12 @@ A map page only updates while it is open.
 | --- | --- |
 | `Factions.Color(FactionCountry)` | Color for a faction. |
 | `Factions.Name(FactionCountry)` | Display name for a faction. |
+| `Factions.Dark(FactionCountry)` | `true` when the faction's color is too dark to read on a dark background. |
 | `Factions.ClassName(PlayerClass)` | Display name for a class. |
 | `TextIcons.Tag(string gameSprite)` | A `<sprite>` tag that draws the named game sprite in TextMeshPro text, tinted by the text color. Returns `null` while the sprite is not loaded. A failed sprite is retried after ten seconds. |
 | `TextIcons.Swatch()` | A `<sprite>` tag for a rounded square, for color keys. Wrap it in a `<color>` tag to set its color. |
 | `StockIcon` | Names of P menu sprites for the `icon` parameters. |
-| `MapStyle.IconSize`, `GlowStyle` | RyLib's own config entries, for mods that show them on a page. |
+| `MapStyle.IconSize`, `MapStyle.ShowShips`, `MapStyle.HideCrew`, `GlowStyle` | RyLib's own config entries, for mods that show them on a page. |
 
 ## Settings
 
@@ -292,6 +337,8 @@ The config file is `BepInEx\config\com.ryannlt.rylib.cfg`. Changes to the file a
 | `[Glow] Glow` | `2` | Halo strength. `0` turns the halo off. |
 | `[Glow] GlowWidth` | `0.04` | Halo width. |
 | `[Map] IconSize` | `22` | Size of the class icons on map pages, in pixels. |
+| `[Map] ShowShips` | `true` | Draws ships and boats on map pages. |
+| `[Map] HideCrew` | `true` | Hides the players aboard a ship. They are listed when the ship is selected. |
 
 ## Building
 

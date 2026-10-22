@@ -66,6 +66,13 @@ namespace RyLib
         private const float HaloScale = 1.25f;
         private const float SlayArmSeconds = 4f;
         private const float IconStep = 2f;
+        private const float ShipScale = 2f;
+        private const float BoatScale = 1.3f;
+        private const float ShipPick = 1.6f;
+        private const float SinkingAlpha = 0.4f;
+        private const float CrewRowHeight = 24f;
+        private const float ShipSendSeconds = 1f;
+        private const float LandMargin = 1f;
 
         private static readonly Color SelfColor = Color.white;
         private static readonly Color SelectedColor = new Color(1f, 0.9f, 0.3f);
@@ -87,6 +94,40 @@ namespace RyLib
             public string Detail;
             public bool Seen;
             public bool Hidden;
+        }
+
+        private sealed class ShipDot
+        {
+            public int ShipId;
+            public Image Icon;
+            public ShipCommon Common;
+            public Vector2 Local;
+            public Vector3 World;
+            public Vector3 Deck;
+            public float Size;
+            public string Name;
+            public string Detail;
+            public FactionCountry Faction;
+            public int Crew;
+            public bool Seen;
+            public bool Hidden;
+        }
+
+        private sealed class CrewRow
+        {
+            public GameObject Root;
+            public Image Icon;
+            public TMP_Text Text;
+            public int PlayerId = -1;
+        }
+
+        private struct CrewMember
+        {
+            public int PlayerId;
+            public string Name;
+            public string Detail;
+            public FactionCountry Faction;
+            public ClassKind Kind;
         }
 
         private sealed class Overlay
@@ -135,10 +176,22 @@ namespace RyLib
         private readonly int[] _kindCounts = new int[ClassIcons.KindCount];
         private readonly bool[] _kindAvailable = new bool[ClassIcons.KindCount];
         private readonly List<LegendRow> _classRows = new List<LegendRow>();
+        private readonly Dictionary<int, ShipDot> _ships = new Dictionary<int, ShipDot>();
+        private readonly List<ShipDot> _shipPool = new List<ShipDot>();
+        private readonly List<int> _goneShips = new List<int>();
+        private readonly Dictionary<int, int> _crewOf = new Dictionary<int, int>();
+        private readonly Dictionary<int, int> _crewCount = new Dictionary<int, int>();
+        private readonly HashSet<int> _crewMatch = new HashSet<int>();
+        private readonly List<CrewMember> _crew = new List<CrewMember>();
+        private readonly List<CrewRow> _crewRows = new List<CrewRow>();
+        private readonly List<FactionCountry> _teams = new List<FactionCountry>();
+        private readonly StringBuilder _crewKey = new StringBuilder();
+        private readonly Comparison<CrewMember> _byFaction;
 
         private readonly RectTransform _frame;
         private readonly RawImage _image;
         private readonly AspectRatioFitter _fitter;
+        private readonly RectTransform _shipRoot;
         private readonly RectTransform _dotRoot;
         private readonly RectTransform _overlayRoot;
         private readonly RectTransform _markRoot;
@@ -154,6 +207,10 @@ namespace RyLib
         private readonly RectTransform _legendRoot;
         private readonly RectTransform _tip;
         private readonly TMP_Text _tipText;
+        private readonly GameObject _crewView;
+        private readonly RectTransform _crewContent;
+        private readonly GameObject _spacer;
+        private readonly GameObject _teamRow;
 
         private bool _showing;
         private string[] _filter = new string[0];
@@ -179,6 +236,17 @@ namespace RyLib
         private bool _grid;
         private Rect _view = FullView;
         private MapRender.State _shown = (MapRender.State)(-1);
+        private bool _admin;
+        private FactionCountry _viewer = FactionCountry.None;
+        private FactionCountry _team = FactionCountry.None;
+        private int _ship = -1;
+        private string _shownCrew;
+        private int _backShip = -1;
+        private int _sendShip = -1;
+        private int _pendingShip = -1;
+        private float _pendingAt;
+        private int _removeArmed = -1;
+        private float _removeArmedUntil;
 
         internal MapView(Page page, RectTransform root, TMP_Text template, TMP_InputField search)
         {
@@ -188,6 +256,11 @@ namespace RyLib
             {
                 int order = _factionTotals[right].CompareTo(_factionTotals[left]);
                 return (order != 0) ? order : ((int)left).CompareTo((int)right);
+            };
+            _byFaction = delegate(CrewMember left, CrewMember right)
+            {
+                int order = ((int)left.Faction).CompareTo((int)right.Faction);
+                return (order != 0) ? order : string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase);
             };
 
             _frame = Box("Map Frame", root, new Vector2(Margin, -TopOffset), new Vector2(MapSize, MapSize));
@@ -210,6 +283,7 @@ namespace RyLib
 
             imageHost.AddComponent<MapSurface>().View = this;
 
+            _shipRoot = Layer("Ships", _image.rectTransform);
             _dotRoot = Layer("Dots", _image.rectTransform);
             _overlayRoot = Layer("Overlays", _image.rectTransform);
             _markRoot = Layer("Marks", _image.rectTransform);
@@ -240,6 +314,11 @@ namespace RyLib
             column.childForceExpandHeight = false;
 
             _heading = Text(template, panel, 22f, TextAlignmentOptions.TopLeft);
+            _heading.enableWordWrapping = false;
+            _heading.overflowMode = TextOverflowModes.Ellipsis;
+            _heading.fontSizeMin = 12f;
+            _heading.fontSizeMax = 22f;
+            _heading.enableAutoSizing = true;
             Height(_heading.gameObject, 34f);
 
             _info = Text(template, panel, 15f, TextAlignmentOptions.TopLeft);
@@ -247,10 +326,11 @@ namespace RyLib
             Height(_info.gameObject, 70f);
 
             _buttons = Stack("Buttons", panel, 6f);
+            _crewView = CrewView(panel, out _crewContent);
 
-            GameObject spacer = new GameObject("Spacer", typeof(RectTransform));
-            spacer.transform.SetParent(panel, false);
-            Element(spacer).flexibleHeight = 1f;
+            _spacer = new GameObject("Spacer", typeof(RectTransform));
+            _spacer.transform.SetParent(panel, false);
+            Element(_spacer).flexibleHeight = 1f;
 
             RectTransform views = Pair("View Buttons", panel);
             AddAction(views, RyLibPlugin.Guid, "Battle Area", StockIcon.Maps, delegate { SetView(BattleView()); }, true);
@@ -259,6 +339,10 @@ namespace RyLib
             RectTransform sizes = Pair("Icon Size Buttons", panel);
             AddAction(sizes, RyLibPlugin.Guid, "Icons -", StockIcon.Players, delegate { Resize(-IconStep); }, true);
             AddAction(sizes, RyLibPlugin.Guid, "Icons +", StockIcon.Players, delegate { Resize(IconStep); }, true);
+
+            Control teams = AddControl(panel, TeamSpec(), false);
+            _teamRow = (teams == null) ? null : teams.Root;
+            if (_teamRow != null) _teamRow.SetActive(false);
 
             _count = Text(template, panel, 16f, TextAlignmentOptions.Left);
             Height(_count.gameObject, 24f);
@@ -314,6 +398,7 @@ namespace RyLib
                     continue;
                 }
 
+                view.SendPending();
                 if (view._showing) view.Update();
             }
         }
@@ -334,6 +419,7 @@ namespace RyLib
             _nextFill = 0f;
             _nextCount = 0f;
             _nextAvailable = 0f;
+            ApplyMode();
             ShowSelection();
         }
 
@@ -348,23 +434,34 @@ namespace RyLib
 
             foreach (KeyValuePair<int, Dot> pair in _dots) Park(pair.Value);
             _dots.Clear();
+            foreach (KeyValuePair<int, ShipDot> pair in _ships) ParkShip(pair.Value);
+            _ships.Clear();
+            _crewOf.Clear();
             _selected = -1;
             _selfId = -1;
             _slayArmed = -1;
+            _ship = -1;
+            _backShip = -1;
+            _pendingShip = -1;
+            _removeArmed = -1;
+            _team = FactionCountry.None;
             _targetUntil = 0f;
             ClassIcons.Retry();
+            ShipIcons.Retry();
             _nextAvailable = 0f;
             StopSending();
             if (_selectMark != null) _selectMark.gameObject.SetActive(false);
             if (_selfMark != null) _selfMark.gameObject.SetActive(false);
             if (_targetMark != null) _targetMark.gameObject.SetActive(false);
+            if (_buttons != null) ShowSelection();
         }
 
         private void Update()
         {
+            ApplyMode();
             Sync();
 
-            if (!ClientRemoteConsoleAccessManager.loggedOn || !_hasArea)
+            if (!_hasArea)
             {
                 HideTip();
                 return;
@@ -374,6 +471,12 @@ namespace RyLib
             if (_slayArmed >= 0 && now > _slayArmedUntil)
             {
                 _slayArmed = -1;
+                ShowSelection();
+            }
+
+            if (_removeArmed >= 0 && now > _removeArmedUntil)
+            {
+                _removeArmed = -1;
                 ShowSelection();
             }
 
@@ -404,6 +507,125 @@ namespace RyLib
             }
 
             Hover();
+        }
+
+        private void SendPending()
+        {
+            if (_pendingShip < 0 || Time.unscaledTime < _pendingAt) return;
+
+            int ship = _pendingShip;
+            _pendingShip = -1;
+            if (ClientRemoteConsoleAccessManager.loggedOn) PlayerActions.BringShip(ship);
+        }
+
+        private void ApplyMode()
+        {
+            bool admin = ClientRemoteConsoleAccessManager.loggedOn;
+            FactionCountry viewer = LocalFaction();
+            if (admin == _admin && viewer == _viewer) return;
+
+            _admin = admin;
+            _viewer = viewer;
+            StopSending();
+            _pendingShip = -1;
+            _slayArmed = -1;
+            _removeArmed = -1;
+            _selected = -1;
+            _ship = -1;
+            _backShip = -1;
+            if (_teamRow != null && _teamRow.activeSelf != admin) _teamRow.SetActive(admin);
+
+            _nextRefresh = 0f;
+            _nextFill = 0f;
+            _nextCount = 0f;
+            _nextAvailable = 0f;
+            ShowSelection();
+        }
+
+        private void SetInfo(string text)
+        {
+            if (_info.text != text) _info.text = text;
+
+            float width = _info.rectTransform.rect.width;
+            if (width < 1f) width = PanelWidth;
+            float height = Mathf.Ceil(_info.GetPreferredValues(text, width, 0f).y) + 4f;
+            LayoutElement size = Element(_info.gameObject);
+            if (Mathf.Abs(size.preferredHeight - height) < 0.5f) return;
+
+            size.minHeight = height;
+            size.preferredHeight = height;
+        }
+
+        private static void Paint(Image image, Sprite sprite, FactionCountry faction, float alpha)
+        {
+            Color color = Factions.Color(faction);
+            Sprite shown = sprite;
+            if (Factions.Dark(faction))
+            {
+                Sprite inverted = Glyphs.Inverted(sprite);
+                if (inverted != null)
+                {
+                    shown = inverted;
+                    color = Color.white;
+                }
+                else
+                {
+                    color = Factions.DarkFallback;
+                }
+            }
+
+            color.a = alpha;
+            if (image.sprite != shown) image.sprite = shown;
+            image.color = color;
+        }
+
+        private bool Allowed(FactionCountry faction)
+        {
+            if (_admin) return _team == FactionCountry.None || faction == _team;
+            return _viewer != FactionCountry.None && faction == _viewer;
+        }
+
+        private bool Allowed(RoundPlayer player)
+        {
+            return player != null && player.PlayerStartData != null && Allowed(player.PlayerStartData.Faction);
+        }
+
+        private static FactionCountry LocalFaction()
+        {
+            ClientRoundPlayerManager manager = Players();
+            if (manager == null || manager.LocalPlayer == null || manager.LocalPlayer.PlayerStartData == null) return FactionCountry.None;
+            return manager.LocalPlayer.PlayerStartData.Faction;
+        }
+
+        private ControlSpec TeamSpec()
+        {
+            ControlSpec spec = Controls.Button(RyLibPlugin.Guid, "Teams", NextTeam, StockIcon.Players);
+            spec.Text = delegate { return (_team == FactionCountry.None) ? "Both Teams" : Factions.Name(_team) + " Only"; };
+            return spec;
+        }
+
+        private void NextTeam()
+        {
+            _teams.Clear();
+            _teams.Add(FactionCountry.None);
+
+            ClientComponentReferenceManager client = ClientComponentReferenceManager.ClientInstance;
+            RoundGameDetails details = (client == null || client.clientGameModeManager == null)
+                ? null
+                : client.clientGameModeManager.CurrentRoundGameDetails;
+
+            if (details != null)
+            {
+                if (details.AttackingFaction != FactionCountry.None) _teams.Add(details.AttackingFaction);
+                if (details.DefendingFaction != FactionCountry.None && !_teams.Contains(details.DefendingFaction)) _teams.Add(details.DefendingFaction);
+            }
+
+            int index = _teams.IndexOf(_team);
+            _team = _teams[(index + 1) % _teams.Count];
+            _nextCount = 0f;
+            _nextAvailable = 0f;
+            _nextFill = 0f;
+            if (_hasArea) RefreshPlayers();
         }
 
         private void Sync()
@@ -454,7 +676,7 @@ namespace RyLib
             for (int i = 0; i < remotes.Count; i++)
             {
                 Vector3 position;
-                if (!Where(remotes[i], out position)) continue;
+                if (!Allowed(remotes[i]) || !Where(remotes[i], out position)) continue;
 
                 Vector2 flat = new Vector2(position.x, position.z);
                 if (!found)
@@ -564,6 +786,8 @@ namespace RyLib
             ClientRoundPlayerManager manager = Players();
             if (manager == null) return;
 
+            RefreshShips();
+
             foreach (KeyValuePair<int, Dot> pair in _dots) pair.Value.Seen = false;
 
             List<ClientRoundPlayerProxy> remotes = manager.roundPlayersList;
@@ -604,13 +828,27 @@ namespace RyLib
             _selfMark.rectTransform.sizeDelta = new Vector2(size * 1.7f, size * 1.7f);
             _selectMark.rectTransform.sizeDelta = new Vector2(size + 16f, size + 16f);
             Pin(_selfMark, _selfId);
-            Pin(_selectMark, _selected);
+
+            int crewShip;
+            if (_ship >= 0) PinShip(_ship);
+            else if (_selected >= 0 && HiddenCrew(_selected, out crewShip)) PinShip(crewShip);
+            else Pin(_selectMark, _selected);
+        }
+
+        private bool HiddenCrew(int playerId, out int shipId)
+        {
+            shipId = -1;
+            if (MapStyle.HideCrew != null && !MapStyle.HideCrew.Value) return false;
+            return _crewOf.TryGetValue(playerId, out shipId) && _ships.ContainsKey(shipId);
         }
 
         private void Place(RoundPlayer player, bool self)
         {
             Vector3 position;
             if (!Where(player, out position)) return;
+
+            FactionCountry faction = player.PlayerStartData.Faction;
+            if (!Allowed(faction)) return;
 
             int id = player.NetworkPlayerID;
 
@@ -622,7 +860,6 @@ namespace RyLib
                 _dots[id] = dot;
             }
 
-            FactionCountry faction = player.PlayerStartData.Faction;
             PlayerClass type = player.PlayerStartData.ClassType;
             ClassKind kind = ClassIcons.Of(player);
 
@@ -637,8 +874,7 @@ namespace RyLib
             dot.Halo.rectTransform.sizeDelta = new Vector2(size * HaloScale, size * HaloScale);
 
             Sprite icon = ClassIcons.Icon(kind);
-            dot.Icon.sprite = icon;
-            dot.Icon.color = Factions.Color(faction);
+            Paint(dot.Icon, icon, faction, 1f);
 
             Color outline;
             Sprite halo = _outlines.TryGetValue(id, out outline) ? Glyphs.Halo(icon) : null;
@@ -650,7 +886,9 @@ namespace RyLib
 
             bool haloShown = halo != null;
             if (dot.Halo.gameObject.activeSelf != haloShown) dot.Halo.gameObject.SetActive(haloShown);
-            dot.Hidden = !Matches(dot);
+
+            int ship;
+            dot.Hidden = HiddenCrew(id, out ship) || !Matches(dot);
             if (dot.Root.gameObject.activeSelf == dot.Hidden) dot.Root.gameObject.SetActive(!dot.Hidden);
         }
 
@@ -665,15 +903,221 @@ namespace RyLib
 
         private bool Matches(Dot dot)
         {
+            return Matches(dot.Name, dot.Detail);
+        }
+
+        private bool Matches(string name, string detail)
+        {
             if (_filter.Length == 0) return true;
 
-            string haystack = ((dot.Name ?? string.Empty) + " " + (dot.Detail ?? string.Empty)).ToLowerInvariant();
+            string haystack = ((name ?? string.Empty) + " " + (detail ?? string.Empty)).ToLowerInvariant();
             for (int i = 0; i < _filter.Length; i++)
             {
                 if (haystack.IndexOf(_filter[i], StringComparison.Ordinal) < 0) return false;
             }
 
             return true;
+        }
+
+        private void RefreshShips()
+        {
+            CollectCrew();
+            foreach (KeyValuePair<int, ShipDot> pair in _ships) pair.Value.Seen = false;
+
+            ClientComponentReferenceManager client = ClientComponentReferenceManager.ClientInstance;
+            bool show = MapStyle.ShowShips == null || MapStyle.ShowShips.Value;
+            if (show && client != null && client.clientShipManager != null)
+            {
+                dfList<RoundShipRepresentation> ships = client.clientShipManager.GetAllRoundShips();
+                if (ships != null)
+                {
+                    try
+                    {
+                        for (int i = 0; i < ships.Count; i++) PlaceShip(client, ships[i]);
+                    }
+                    finally
+                    {
+                        ships.Release();
+                    }
+                }
+            }
+
+            _goneShips.Clear();
+            foreach (KeyValuePair<int, ShipDot> pair in _ships)
+            {
+                if (!pair.Value.Seen) _goneShips.Add(pair.Key);
+            }
+
+            for (int i = 0; i < _goneShips.Count; i++)
+            {
+                ParkShip(_ships[_goneShips[i]]);
+                _ships.Remove(_goneShips[i]);
+            }
+
+            bool lost = (_ship >= 0 && !_ships.ContainsKey(_ship)) || (_sendShip >= 0 && !_ships.ContainsKey(_sendShip));
+            if (!lost) return;
+
+            if (_sendShip >= 0) StopSending();
+            _ship = -1;
+            _removeArmed = -1;
+            ShowSelection();
+        }
+
+        private void PlaceShip(ClientComponentReferenceManager client, RoundShipRepresentation ship)
+        {
+            if (ship == null || ship.ShipObject == null || ship.ShipCommon == null || ship.StartData == null) return;
+
+            ShipCommon common = ship.ShipCommon;
+            if (!ship.ShipObject.activeInHierarchy || common.IsShipDeadForUI) return;
+
+            ShipStartData data = ship.StartData;
+            FactionCountry owner = data.Faction;
+            if (!Allowed(owner)) return;
+
+            int id = data.ShipID;
+            ShipDot dot;
+            if (!_ships.TryGetValue(id, out dot))
+            {
+                dot = TakeShip();
+                dot.ShipId = id;
+                _ships[id] = dot;
+            }
+
+            dot.Seen = true;
+            dot.Common = common;
+            dot.World = ship.ShipTransform.position;
+            dot.Deck = (common.MainSpawnSection != null) ? common.MainSpawnSection.WorldPosition : dot.World + Vector3.up * 3f;
+            dot.Local = ToLocal(dot.World);
+
+            if (dot.Name == null) dot.Name = ShipName(client, data);
+            if (dot.Detail == null || dot.Faction != owner)
+            {
+                dot.Faction = owner;
+                dot.Detail = Factions.Name(owner) + " " + ShipIcons.Label(data.ShipType);
+            }
+
+            int crew;
+            _crewCount.TryGetValue(id, out crew);
+            dot.Crew = crew;
+            bool crewMatch = _crewMatch.Contains(id);
+
+            float size = IconSize * (common.IsRowboat ? BoatScale : ShipScale);
+            dot.Size = size;
+            dot.Icon.rectTransform.sizeDelta = new Vector2(size, size);
+            dot.Icon.rectTransform.anchoredPosition = dot.Local;
+            Paint(dot.Icon, ShipIcons.Icon(data.ShipType), owner, common.currentlySinking ? SinkingAlpha : 1f);
+
+            dot.Hidden = !crewMatch && !Matches(dot.Name, dot.Detail);
+            if (dot.Icon.gameObject.activeSelf == dot.Hidden) dot.Icon.gameObject.SetActive(!dot.Hidden);
+        }
+
+        private void CollectCrew()
+        {
+            _crewOf.Clear();
+            _crewCount.Clear();
+            _crewMatch.Clear();
+
+            ClientRoundPlayerManager manager = Players();
+            if (manager == null) return;
+
+            List<ClientRoundPlayerProxy> remotes = manager.roundPlayersList;
+            for (int i = 0; i < remotes.Count; i++) CollectCrew(remotes[i]);
+            CollectCrew(manager.LocalPlayer);
+        }
+
+        private void CollectCrew(RoundPlayer player)
+        {
+            if (!Crewing(player)) return;
+
+            ShipCommon ship = BoardedShip(player);
+            if (ship == null || ship.StartData == null) return;
+
+            int shipId = ship.StartData.ShipID;
+            _crewOf[player.NetworkPlayerID] = shipId;
+
+            int count;
+            _crewCount.TryGetValue(shipId, out count);
+            _crewCount[shipId] = count + 1;
+
+            if (_filter.Length > 0 && !_crewMatch.Contains(shipId) && Matches(NameOf(player), null)) _crewMatch.Add(shipId);
+        }
+
+        private bool Crewing(RoundPlayer player)
+        {
+            if (player == null || player.PlayerBase == null || !player.PlayerBase.SpawnedAndAlive || player.PlayerStartData == null) return false;
+            return _admin || player.PlayerStartData.Faction == _viewer;
+        }
+
+        private static ShipCommon BoardedShip(RoundPlayer player)
+        {
+            RigidbodyCharacter body = player.RigidbodyCharacter;
+            if (body == null || !body.OnWalkablePlatform || body.boardedPlatform == null) return null;
+
+            WalkablePlatformColliderGroup group = body.boardedPlatform.walkablePlatformColliderGroup;
+            return (group == null) ? null : group.Ship;
+        }
+
+        private static string ShipName(ClientComponentReferenceManager client, ShipStartData data)
+        {
+            string name = null;
+            try
+            {
+                if (client.shipNameList != null) name = client.shipNameList.GetActualShipName(data);
+            }
+            catch (Exception)
+            {
+                name = null;
+            }
+
+            return string.IsNullOrEmpty(name) ? ShipIcons.Label(data.ShipType) : name;
+        }
+
+        private void PinShip(int shipId)
+        {
+            ShipDot dot = null;
+            bool shown = shipId >= 0 && _ships.TryGetValue(shipId, out dot) && !dot.Hidden;
+            if (shown)
+            {
+                _selectMark.rectTransform.sizeDelta = new Vector2(dot.Size + 16f, dot.Size + 16f);
+                _selectMark.rectTransform.anchoredPosition = dot.Local;
+            }
+
+            if (_selectMark.gameObject.activeSelf != shown) _selectMark.gameObject.SetActive(shown);
+        }
+
+        private int PickShip(Vector2 local)
+        {
+            int best = -1;
+            float bestDistance = float.MaxValue;
+            Rect rect = _image.rectTransform.rect;
+
+            foreach (KeyValuePair<int, ShipDot> pair in _ships)
+            {
+                ShipDot dot = pair.Value;
+                if (dot.Hidden || !rect.Contains(dot.Local)) continue;
+
+                float radius = Mathf.Max(PickRadius * ShipPick, dot.Size * 0.5f);
+                float distance = (dot.Local - local).sqrMagnitude;
+                if (distance > radius * radius || distance >= bestDistance) continue;
+
+                bestDistance = distance;
+                best = pair.Key;
+            }
+
+            return best;
+        }
+
+        private void ShipTip(ShipDot dot)
+        {
+            _text.Append(dot.Name).Append('\n').Append(dot.Detail).Append("\nCrew ").Append(dot.Crew);
+
+            ShipCommon common = dot.Common;
+            if (common == null || common.StartData == null) return;
+
+            FactionCountry owner = common.StartData.Faction;
+            if (common.StartData.FactionOnSpawn != owner) _text.Append("\nCaptured from ").Append(Factions.Name(common.StartData.FactionOnSpawn));
+            if (common.VisibleFaction != owner) _text.Append("\nFlying ").Append(Factions.Name(common.VisibleFaction)).Append(" colors");
+            if (common.currentlySinking) _text.Append("\nSinking");
         }
 
         private void Pin(Image mark, int id)
@@ -701,6 +1145,8 @@ namespace RyLib
             _factionOrder.Clear();
             Array.Clear(_kindCounts, 0, _kindCounts.Length);
 
+            RefreshCrew(false);
+
             int total = 0;
             int alive = 0;
             int unassigned = 0;
@@ -718,14 +1164,14 @@ namespace RyLib
             {
                 FactionCountry faction = _factionOrder[i];
                 LegendRow row = FactionRow(used++);
-                row.Icon.color = Factions.Color(faction);
+                Paint(row.Icon, Glyphs.Class(ClassShape.Circle), faction, 1f);
                 SetText(row.Text, Factions.Name(faction) + "  " + _factionAlive[faction] + " / " + _factionTotals[faction]);
             }
 
             if (unassigned > 0)
             {
                 LegendRow row = FactionRow(used++);
-                row.Icon.color = Factions.Neutral;
+                Paint(row.Icon, Glyphs.Class(ClassShape.Circle), FactionCountry.None, 1f);
                 SetText(row.Text, "Unassigned  " + unassigned);
             }
 
@@ -775,7 +1221,7 @@ namespace RyLib
 
         private void Available(ClientSpawnSectionManager spawns, FactionCountry faction, bool frontlines)
         {
-            if (faction == FactionCountry.None) return;
+            if (faction == FactionCountry.None || !Allowed(faction)) return;
 
             foreach (PlayerClass type in spawns.ResolveCurrentlyAvailableClasses(faction).Keys)
             {
@@ -786,6 +1232,9 @@ namespace RyLib
         private void Count(RoundPlayer player, ref int total, ref int alive, ref int unassigned)
         {
             if (player == null) return;
+
+            FactionCountry team = (player.PlayerStartData == null) ? FactionCountry.None : player.PlayerStartData.Faction;
+            if (!Allowed(team)) return;
             total++;
 
             bool living = player.PlayerBase != null && player.PlayerBase.SpawnedAndAlive && player.PlayerStartData != null;
@@ -883,6 +1332,7 @@ namespace RyLib
                 for (int j = 0; j < layer.Marks.Count; j++)
                 {
                     MapMark mark = layer.Marks[j];
+                    if (!_admin && !mark.OnPlayer) continue;
 
                     if (mark.Shape == MapShape.Outline)
                     {
@@ -946,7 +1396,8 @@ namespace RyLib
 
             if (_sending)
             {
-                ShowTip((_sendTarget >= 0) ? "Send " + _sendName + " here" : "Go here", local);
+                string tip = (_sendShip >= 0) ? "Move " + _sendName + " here" : (_sendTarget >= 0) ? "Send " + _sendName + " here" : "Go here";
+                ShowTip(tip, local);
                 return;
             }
 
@@ -972,6 +1423,14 @@ namespace RyLib
             }
             else
             {
+                int ship = PickShip(local);
+                if (ship >= 0)
+                {
+                    ShipTip(_ships[ship]);
+                    ShowTip(_text.ToString(), local);
+                    return;
+                }
+
                 float best = PickRadius * PickRadius;
                 string tooltip = null;
                 for (int i = 0; i < _overlays.Count; i++)
@@ -1014,20 +1473,26 @@ namespace RyLib
         {
             if (eventData.dragging) return;
             if (eventData.button != PointerEventData.InputButton.Left || !_hasArea) return;
-            if (!ClientRemoteConsoleAccessManager.loggedOn) return;
 
             Vector2 local;
             if (!ToImage(eventData.position, eventData.pressEventCamera, out local)) return;
 
-            if (_sending)
+            if (_sending && _admin)
             {
                 Vector3 world = ToWorld(local);
                 world.y = PlayerActions.Ground(world);
+
+                if (_sendShip >= 0 && !MoveShip(_sendShip, world)) return;
+
                 int target = _sendTarget;
+                bool ship = _sendShip >= 0;
                 StopSending();
 
-                if (target >= 0) PlayerActions.Teleport(target, world);
-                else PlayerActions.GoThere(world);
+                if (!ship)
+                {
+                    if (target >= 0) PlayerActions.Teleport(target, world);
+                    else PlayerActions.GoThere(world);
+                }
 
                 _targetWorld = world;
                 _targetUntil = Time.unscaledTime + MarkerSeconds;
@@ -1037,7 +1502,43 @@ namespace RyLib
             }
 
             int id = Pick(local);
-            if (id >= 0) Select(id);
+            if (id >= 0)
+            {
+                _backShip = -1;
+                Select(id);
+                return;
+            }
+
+            int picked = PickShip(local);
+            if (picked >= 0) SelectShip(picked);
+        }
+
+        private bool MoveShip(int shipId, Vector3 world)
+        {
+            ShipDot dot;
+            if (!_ships.TryGetValue(shipId, out dot))
+            {
+                StopSending();
+                ShowSelection();
+                return false;
+            }
+
+            if (!PlayerActions.Freeflight())
+            {
+                SetInfo("Move Ship needs free flight.\nRight-click cancels.");
+                return false;
+            }
+
+            if (world.y > dot.World.y - LandMargin)
+            {
+                SetInfo("That spot is land. Click water.\nRight-click cancels.");
+                return false;
+            }
+
+            PlayerActions.ShipGoTo(new Vector3(world.x, dot.World.y, world.z), dot.Deck);
+            _pendingShip = shipId;
+            _pendingAt = Time.unscaledTime + ShipSendSeconds;
+            return true;
         }
 
         internal void BeginDrag(PointerEventData eventData)
@@ -1086,13 +1587,67 @@ namespace RyLib
         {
             _sending = false;
             _sendTarget = -1;
+            _sendShip = -1;
             _sendName = null;
+        }
+
+        private void StartMovingShip(int shipId)
+        {
+            ShipDot dot;
+            if (!_ships.TryGetValue(shipId, out dot)) return;
+
+            _sending = true;
+            _sendTarget = -1;
+            _sendShip = shipId;
+            _sendName = dot.Name;
+            _removeArmed = -1;
+            ShowSelection();
+        }
+
+        private void SelectShip(int shipId)
+        {
+            if (!_ships.ContainsKey(shipId)) return;
+
+            _selected = -1;
+            _slayArmed = -1;
+            _removeArmed = -1;
+            _backShip = -1;
+            _ship = shipId;
+            _shownCrew = null;
+            PinShip(_ship);
+            ShowSelection();
+        }
+
+        private void SelectCrew(int playerId)
+        {
+            int ship = _ship;
+            string name = "Player " + playerId;
+            string detail = string.Empty;
+            for (int i = 0; i < _crew.Count; i++)
+            {
+                if (_crew[i].PlayerId != playerId) continue;
+                name = _crew[i].Name;
+                detail = Factions.Name(_crew[i].Faction) + " " + _crew[i].Detail;
+                break;
+            }
+
+            _ship = -1;
+            _removeArmed = -1;
+            _backShip = ship;
+            _selected = playerId;
+            _slayArmed = -1;
+            _selectedName = name;
+            _selectedDetail = detail;
+            PinShip(ship);
+            ShowSelection();
         }
 
         private void Select(int id)
         {
             Dot dot;
             _selected = id;
+            _ship = -1;
+            _removeArmed = -1;
             _slayArmed = -1;
             _selectedName = _dots.TryGetValue(id, out dot) ? dot.Name : ("Player " + id);
             _selectedDetail = (dot != null) ? dot.Detail : string.Empty;
@@ -1102,14 +1657,30 @@ namespace RyLib
 
         private void ShowSelection()
         {
-            for (int i = _buttons.childCount - 1; i >= 0; i--) UnityEngine.Object.Destroy(_buttons.GetChild(i).gameObject);
+            for (int i = _buttons.childCount - 1; i >= 0; i--)
+            {
+                GameObject child = _buttons.GetChild(i).gameObject;
+                child.SetActive(false);
+                UnityEngine.Object.Destroy(child);
+            }
+
+            ShowCrew(false);
 
             if (_sending)
             {
-                _heading.text = (_sendTarget >= 0) ? "Teleport " + _sendName : "Teleport yourself";
-                _info.text = (_sendTarget >= 0)
-                    ? "Click the map where " + _sendName + " should go.\nRight-click cancels."
-                    : "Click the map where you should go.\nRight-click cancels.";
+                if (_sendShip >= 0)
+                {
+                    _heading.text = "Move " + _sendName;
+                    SetInfo("Click water where the ship should go.\nRight-click cancels.");
+                }
+                else
+                {
+                    _heading.text = (_sendTarget >= 0) ? "Teleport " + _sendName : "Teleport yourself";
+                    SetInfo((_sendTarget >= 0)
+                        ? "Click the map where " + _sendName + " should go.\nRight-click cancels."
+                        : "Click the map where you should go.\nRight-click cancels.");
+                }
+
                 AddAction(_buttons, RyLibPlugin.Guid, "Cancel", StockIcon.Rules, delegate
                 {
                     StopSending();
@@ -1118,19 +1689,56 @@ namespace RyLib
                 return;
             }
 
+            if (_ship >= 0)
+            {
+                ShowShip();
+                return;
+            }
+
             if (_selected < 0)
             {
                 _heading.text = _page.Name;
-                _info.text = "Click a player: actions\nScroll: zoom   Drag: pan";
+                if (!_admin)
+                {
+                    SetInfo((_viewer == FactionCountry.None)
+                        ? "Join a team to see it here."
+                        : "Shows your team only.\nScroll: zoom   Drag: pan");
+                    return;
+                }
+
+                SetInfo("Click a player or ship: actions\nScroll: zoom   Drag: pan");
                 AddAction(_buttons, RyLibPlugin.Guid, "Teleport Me", StockIcon.Maps, delegate { StartSending(-1, null); }, false);
                 return;
             }
 
             _heading.text = _selectedName;
-            _info.text = _selectedDetail;
+            SetInfo(_selectedDetail);
 
             int id = _selected;
             string name = _selectedName;
+            if (_admin) PlayerButtons(id, name);
+
+            RectTransform closeRow = _buttons;
+            bool back = _backShip >= 0 && _ships.ContainsKey(_backShip);
+            if (back)
+            {
+                int ship = _backShip;
+                closeRow = Pair("Back Buttons", _buttons);
+                AddAction(closeRow, RyLibPlugin.Guid, "Back to Ship", StockIcon.Maps, delegate { SelectShip(ship); }, true);
+            }
+
+            AddAction(closeRow, RyLibPlugin.Guid, "Close", StockIcon.Rules, delegate
+            {
+                _selected = -1;
+                _slayArmed = -1;
+                _backShip = -1;
+                Pin(_selectMark, _selected);
+                ShowSelection();
+            }, back);
+        }
+
+        private void PlayerButtons(int id, string name)
+        {
             AddAction(_buttons, RyLibPlugin.Guid, "Spectate", StockIcon.Unspawned, delegate { PlayerActions.Spectate(id); }, false);
             AddAction(_buttons, RyLibPlugin.Guid, "Go To", StockIcon.Maps, delegate { PlayerActions.GoTo(id); }, false);
             AddAction(_buttons, RyLibPlugin.Guid, "Bring", StockIcon.Players, delegate { PlayerActions.Bring(id); }, false);
@@ -1161,20 +1769,230 @@ namespace RyLib
                 AddAction(_buttons, PlayerRow.ActionOwner(i), PlayerRow.ActionLabel(i), StockIcon.Admin,
                     delegate { PlayerRow.RunAction(index, id); }, false);
             }
+        }
+
+        private void ShowShip()
+        {
+            ShipDot dot;
+            if (!_ships.TryGetValue(_ship, out dot))
+            {
+                _ship = -1;
+                ShowSelection();
+                return;
+            }
+
+            int id = _ship;
+            _heading.text = dot.Name;
+            SetInfo(ShipInfo(dot, dot.Crew));
+
+            if (_admin)
+            {
+                RectTransform first = Pair("Ship Actions", _buttons);
+                AddAction(first, RyLibPlugin.Guid, "Go To", StockIcon.Maps, delegate
+                {
+                    ShipDot target;
+                    if (_ships.TryGetValue(id, out target)) PlayerActions.ShipGoTo(target.World, target.Deck);
+                }, true);
+                AddAction(first, RyLibPlugin.Guid, "Bring Ship", StockIcon.Players, delegate { PlayerActions.BringShip(id); }, true);
+
+                RectTransform second = Pair("Ship Actions", _buttons);
+                if (PlayerActions.Freeflight())
+                {
+                    AddAction(second, RyLibPlugin.Guid, "Move Ship", StockIcon.Maps, delegate { StartMovingShip(id); }, true);
+                }
+
+                bool armed = _removeArmed == id && Time.unscaledTime <= _removeArmedUntil;
+                AddAction(second, RyLibPlugin.Guid, armed ? "Confirm Remove" : "Remove Ship", StockIcon.Skull, delegate
+                {
+                    if (_removeArmed == id && Time.unscaledTime <= _removeArmedUntil)
+                    {
+                        _removeArmed = -1;
+                        PlayerActions.RemoveShip(id);
+                    }
+                    else
+                    {
+                        _removeArmed = id;
+                        _removeArmedUntil = Time.unscaledTime + SlayArmSeconds;
+                    }
+
+                    ShowSelection();
+                }, true);
+            }
 
             AddAction(_buttons, RyLibPlugin.Guid, "Close", StockIcon.Rules, delegate
             {
-                _selected = -1;
-                _slayArmed = -1;
+                _ship = -1;
+                _removeArmed = -1;
                 Pin(_selectMark, _selected);
                 ShowSelection();
             }, false);
+
+            ShowCrew(true);
+            _shownCrew = null;
+            RefreshCrew(true);
+        }
+
+        private string ShipInfo(ShipDot dot, int crew)
+        {
+            string info = dot.Detail + "\nCrew " + crew;
+            return _admin ? info + "\nBring Ship moves it to you." : info;
+        }
+
+        private void ShowCrew(bool show)
+        {
+            if (_crewView != null && _crewView.activeSelf != show) _crewView.SetActive(show);
+            if (_spacer != null && _spacer.activeSelf == show) _spacer.SetActive(!show);
+        }
+
+        private void RefreshCrew(bool force)
+        {
+            if (_ship < 0 || _crewView == null || !_crewView.activeSelf) return;
+
+            ShipDot dot;
+            if (!_ships.TryGetValue(_ship, out dot) || dot.Common == null) return;
+
+            _crew.Clear();
+            ClientRoundPlayerManager manager = Players();
+            if (manager != null)
+            {
+                List<ClientRoundPlayerProxy> remotes = manager.roundPlayersList;
+                for (int i = 0; i < remotes.Count; i++) AddCrew(remotes[i]);
+                AddCrew(manager.LocalPlayer);
+            }
+
+            _crew.Sort(_byFaction);
+            SetInfo(ShipInfo(dot, _crew.Count));
+
+            _crewKey.Length = 0;
+            for (int i = 0; i < _crew.Count; i++) _crewKey.Append(_crew[i].PlayerId).Append(',').Append(_crew[i].Name).Append(';');
+            string key = _crewKey.ToString();
+            if (!force && key == _shownCrew) return;
+            _shownCrew = key;
+
+            for (int i = 0; i < _crew.Count; i++)
+            {
+                CrewMember member = _crew[i];
+                CrewRow row = CrewRowAt(i);
+                row.PlayerId = member.PlayerId;
+                Paint(row.Icon, ClassIcons.Icon(member.Kind), member.Faction, 1f);
+                SetText(row.Text, member.Name + "  " + member.Detail);
+                if (!row.Root.activeSelf) row.Root.SetActive(true);
+            }
+
+            for (int i = _crew.Count; i < _crewRows.Count; i++)
+            {
+                _crewRows[i].PlayerId = -1;
+                if (_crewRows[i].Root.activeSelf) _crewRows[i].Root.SetActive(false);
+            }
+        }
+
+        private void AddCrew(RoundPlayer player)
+        {
+            int shipId;
+            if (!Crewing(player) || !_crewOf.TryGetValue(player.NetworkPlayerID, out shipId) || shipId != _ship) return;
+
+            ClassKind kind = ClassIcons.Of(player);
+            CrewMember member;
+            member.PlayerId = player.NetworkPlayerID;
+            member.Name = NameOf(player);
+            member.Faction = player.PlayerStartData.Faction;
+            member.Kind = kind;
+            member.Detail = (kind == ClassKind.Other) ? Factions.ClassName(player.PlayerStartData.ClassType) : ClassIcons.Label(kind);
+            _crew.Add(member);
+        }
+
+        private CrewRow CrewRowAt(int index)
+        {
+            while (_crewRows.Count <= index)
+            {
+                LegendRow line = Row(_crewContent, Glyphs.Class(ClassShape.Circle), LegendColor, string.Empty);
+                Height(line.Root, CrewRowHeight);
+
+                CrewRow row = new CrewRow();
+                row.Root = line.Root;
+                row.Icon = line.Icon;
+                row.Text = line.Text;
+
+                Image hit = line.Root.AddComponent<Image>();
+                hit.color = Color.white;
+                hit.raycastTarget = true;
+
+                Button button = line.Root.AddComponent<Button>();
+                button.targetGraphic = hit;
+                ColorBlock colors = button.colors;
+                colors.normalColor = new Color(1f, 1f, 1f, 0.03f);
+                colors.highlightedColor = new Color(1f, 1f, 1f, 0.14f);
+                colors.pressedColor = new Color(1f, 1f, 1f, 0.24f);
+                colors.selectedColor = colors.normalColor;
+                button.colors = colors;
+                button.onClick.AddListener(delegate
+                {
+                    if (row.PlayerId >= 0) SelectCrew(row.PlayerId);
+                });
+
+                _crewRows.Add(row);
+            }
+
+            return _crewRows[index];
+        }
+
+        private GameObject CrewView(RectTransform parent, out RectTransform content)
+        {
+            GameObject view = new GameObject("Crew", typeof(RectTransform));
+            view.transform.SetParent(parent, false);
+
+            LayoutElement size = Element(view);
+            size.minHeight = CrewRowHeight * 2f;
+            size.flexibleHeight = 1f;
+
+            Image back = view.AddComponent<Image>();
+            back.color = new Color(0f, 0f, 0f, 0.25f);
+            back.raycastTarget = true;
+            view.AddComponent<RectMask2D>();
+
+            GameObject list = new GameObject("Crew List", typeof(RectTransform));
+            list.transform.SetParent(view.transform, false);
+            content = (RectTransform)list.transform;
+            content.anchorMin = new Vector2(0f, 1f);
+            content.anchorMax = new Vector2(1f, 1f);
+            content.pivot = new Vector2(0.5f, 1f);
+            content.anchoredPosition = Vector2.zero;
+            content.sizeDelta = Vector2.zero;
+
+            VerticalLayoutGroup stack = list.AddComponent<VerticalLayoutGroup>();
+            stack.spacing = 1f;
+            stack.padding = new RectOffset(4, 4, 4, 4);
+            stack.childAlignment = TextAnchor.UpperLeft;
+            stack.childControlWidth = true;
+            stack.childControlHeight = true;
+            stack.childForceExpandWidth = true;
+            stack.childForceExpandHeight = false;
+
+            ContentSizeFitter fitter = list.AddComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            ScrollRect scroll = view.AddComponent<ScrollRect>();
+            scroll.content = content;
+            scroll.viewport = (RectTransform)view.transform;
+            scroll.horizontal = false;
+            scroll.vertical = true;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.scrollSensitivity = CrewRowHeight;
+
+            view.SetActive(false);
+            return view;
         }
 
         private static void AddAction(RectTransform parent, string owner, string label, string icon, System.Action click, bool compact)
         {
-            Control control = Controls.Make(Controls.Button(owner, label, click, icon), parent, Menu.ControlTemplate);
-            if (control == null) return;
+            AddControl(parent, Controls.Button(owner, label, click, icon), compact);
+        }
+
+        private static Control AddControl(RectTransform parent, ControlSpec spec, bool compact)
+        {
+            Control control = Controls.Make(spec, parent, Menu.ControlTemplate);
+            if (control == null) return null;
 
             LayoutElement size = Element(control.Root);
             size.minHeight = ButtonHeight;
@@ -1184,12 +2002,13 @@ namespace RyLib
             size.preferredWidth = -1f;
             size.flexibleWidth = 1f;
 
-            if (!compact || control.Label == null) return;
+            if (!compact || control.Label == null) return control;
 
             control.Label.enableWordWrapping = false;
             control.Label.fontSizeMax = control.Label.fontSize;
             control.Label.fontSizeMin = 9f;
             control.Label.enableAutoSizing = true;
+            return control;
         }
 
         private int Pick(Vector2 local)
@@ -1315,6 +2134,32 @@ namespace RyLib
         {
             if (dot.Root != null) dot.Root.gameObject.SetActive(false);
             _dotPool.Add(dot);
+        }
+
+        private ShipDot TakeShip()
+        {
+            ShipDot dot;
+            if (_shipPool.Count > 0)
+            {
+                dot = _shipPool[_shipPool.Count - 1];
+                _shipPool.RemoveAt(_shipPool.Count - 1);
+                return dot;
+            }
+
+            dot = new ShipDot();
+            dot.Icon = Mark(_shipRoot, Glyphs.Class(ClassShape.Diamond), IconSize * ShipScale);
+            dot.Icon.gameObject.SetActive(false);
+            return dot;
+        }
+
+        private void ParkShip(ShipDot dot)
+        {
+            if (dot.Icon != null) dot.Icon.gameObject.SetActive(false);
+            dot.Common = null;
+            dot.Name = null;
+            dot.Detail = null;
+            dot.Hidden = true;
+            _shipPool.Add(dot);
         }
 
         private Overlay TakeOverlay(int index)

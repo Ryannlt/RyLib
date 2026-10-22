@@ -17,6 +17,8 @@ namespace RyLib
         public static readonly Color Central = new Color(1f, 0.7f, 0.35f);
         public static readonly Color Neutral = new Color(0.75f, 0.75f, 0.78f);
 
+        internal static readonly Color DarkFallback = new Color(0.42f, 0.42f, 0.45f);
+
         public static Color Color(FactionCountry faction)
         {
             switch (faction)
@@ -37,6 +39,12 @@ namespace RyLib
                 case FactionCountry.Central: return Central;
                 default: return Neutral;
             }
+        }
+
+        public static bool Dark(FactionCountry faction)
+        {
+            Color color = Color(faction);
+            return color.r * 0.3f + color.g * 0.59f + color.b * 0.11f < 0.15f;
         }
 
         public static string Name(FactionCountry faction)

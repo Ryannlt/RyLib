@@ -8,6 +8,7 @@ namespace RyLib
     {
         private const int GroundMask = (1 << 0) | (1 << 9) | (1 << 13);
         private const int HealAmount = 100;
+        private const float ShipCameraHeight = 15f;
 
         private static ClientComponentReferenceManager Client
         {
@@ -109,6 +110,37 @@ namespace RyLib
             }
 
             Run(client, "rc teleport me " + Coords(world + Vector3.up * 0.2f));
+        }
+
+        internal static void ShipGoTo(Vector3 ship, Vector3 deck)
+        {
+            ClientComponentReferenceManager client = Client;
+            if (client == null) return;
+
+            if (Freeflight(client))
+            {
+                MoveCamera(client, ship + Vector3.up * ShipCameraHeight);
+                return;
+            }
+
+            Run(client, "rc teleport me " + Coords(deck + Vector3.up * 0.3f));
+        }
+
+        internal static void BringShip(int shipId)
+        {
+            ClientComponentReferenceManager client = Client;
+            if (client != null) Run(client, "rc teleportShips " + shipId);
+        }
+
+        internal static void RemoveShip(int shipId)
+        {
+            ClientComponentReferenceManager client = Client;
+            if (client != null) Run(client, "rc removeShips " + shipId);
+        }
+
+        internal static bool Freeflight()
+        {
+            return Freeflight(Client);
         }
 
         internal static bool Freeflight(ClientComponentReferenceManager client)

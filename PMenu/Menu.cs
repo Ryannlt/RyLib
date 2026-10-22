@@ -55,14 +55,6 @@ namespace RyLib
         private static readonly List<Page> VisiblePages = new List<Page>();
         private static readonly Dictionary<TMP_Text, Vector2> LabelHomes = new Dictionary<TMP_Text, Vector2>();
 
-        private struct Anchoring
-        {
-            public Vector2 Min;
-            public Vector2 Max;
-            public Vector2 Size;
-            public Vector2 Position;
-        }
-
         private static PMenuPanel _panel;
         private static bool _dirty = true;
         private static bool _failed;
@@ -75,9 +67,6 @@ namespace RyLib
         private static RectTransform _players;
         private static RectTransform _rules;
         private static RectTransform _adminTabs;
-        private static Anchoring _playersHome;
-        private static Anchoring _rulesHome;
-        private static Anchoring _adminHome;
 
         private static GameObject _headerTemplate;
         private static GameObject _stripTemplate;
@@ -301,10 +290,7 @@ namespace RyLib
                 if (off && (_headerTemplate == null || header.tabType == PMenuTabType.Rules)) _headerTemplate = header.gameObject;
             }
 
-            if (_players != null) _playersHome = Save(_players);
-            if (_rules != null) _rulesHome = Save(_rules);
-            if (_adminTabs != null && _adminTabs != _banner) _adminHome = Save(_adminTabs);
-            else _adminTabs = null;
+            if (_adminTabs == _banner) _adminTabs = null;
 
             if (_panel.playerChildTabButtonsRoot != null)
             {
@@ -873,26 +859,18 @@ namespace RyLib
         {
             if (_banner == null || _players == null || _rules == null) return;
 
-            if (Visible.Count == 0 && _rulesShown)
-            {
-                Load(_players, _playersHome);
-                Load(_rules, _rulesHome);
-                if (_adminTabs != null) Load(_adminTabs, _adminHome);
-                RestoreLabels();
-                return;
-            }
-
             bool admin = AdminTabsShowing;
             FillStockSlots(admin);
             int stock = StockSlots.Count;
             int count = stock + Visible.Count;
+            int slots = Mathf.Max(count, StockOrder.Length);
             int adminStart = _rulesShown ? 2 : 1;
 
-            Place(_players, 0, 1, count);
-            if (_rulesShown) Place(_rules, 1, 1, count);
-            if (admin) Place(_adminTabs, adminStart, 4, count);
+            Place(_players, 0, 1, count, slots);
+            if (_rulesShown) Place(_rules, 1, 1, count, slots);
+            if (admin) Place(_adminTabs, adminStart, 4, count, slots);
 
-            for (int i = 0; i < Visible.Count; i++) Place(Visible[i].Rect, stock + i, 1, count);
+            for (int i = 0; i < Visible.Count; i++) Place(Visible[i].Rect, stock + i, 1, count, slots);
 
             foreach (KeyValuePair<PMenuTabType, PMenuTabButton> pair in StockHeaders)
             {
@@ -903,15 +881,15 @@ namespace RyLib
             for (int i = 0; i < Visible.Count; i++) FitHeader(Visible[i].Rect, Visible[i].Label);
         }
 
-        private static void Place(RectTransform rect, int start, int span, int count)
+        private static void Place(RectTransform rect, int start, int span, int count, int slots)
         {
             if (rect == null) return;
 
             float left = (start == 0) ? 0f : 1f;
             float right = (start + span >= count) ? 0f : 1f;
 
-            rect.anchorMin = new Vector2((float)start / count, rect.anchorMin.y);
-            rect.anchorMax = new Vector2((float)(start + span) / count, rect.anchorMax.y);
+            rect.anchorMin = new Vector2((float)start / slots, rect.anchorMin.y);
+            rect.anchorMax = new Vector2((float)(start + span) / slots, rect.anchorMax.y);
             rect.sizeDelta = new Vector2(-(left + right), rect.sizeDelta.y);
             rect.anchoredPosition = new Vector2(left * (1f - rect.pivot.x) - right * rect.pivot.x, rect.anchoredPosition.y);
         }
@@ -972,18 +950,6 @@ namespace RyLib
             Transform icon = label.transform.Find("Icon");
             if (icon == null) icon = button.Find("Icon");
             return icon as RectTransform;
-        }
-
-        private static void RestoreLabels()
-        {
-            foreach (KeyValuePair<TMP_Text, Vector2> pair in LabelHomes)
-            {
-                if (pair.Key == null) continue;
-
-                pair.Key.fontSize = pair.Value.x;
-                RectTransform text = pair.Key.rectTransform;
-                text.anchoredPosition = new Vector2(pair.Value.y, text.anchoredPosition.y);
-            }
         }
 
         private static void UpdateStrip(HeaderTab header)
@@ -1096,26 +1062,6 @@ namespace RyLib
 
             PMenuChildTabButton child = root.GetComponent<PMenuChildTabButton>();
             if (child != null) UnityEngine.Object.DestroyImmediate(child);
-        }
-
-        private static Anchoring Save(RectTransform rect)
-        {
-            Anchoring anchoring;
-            anchoring.Min = rect.anchorMin;
-            anchoring.Max = rect.anchorMax;
-            anchoring.Size = rect.sizeDelta;
-            anchoring.Position = rect.anchoredPosition;
-            return anchoring;
-        }
-
-        private static void Load(RectTransform rect, Anchoring anchoring)
-        {
-            if (rect == null) return;
-
-            rect.anchorMin = anchoring.Min;
-            rect.anchorMax = anchoring.Max;
-            rect.sizeDelta = anchoring.Size;
-            rect.anchoredPosition = anchoring.Position;
         }
     }
 

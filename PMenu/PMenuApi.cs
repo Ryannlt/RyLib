@@ -146,6 +146,11 @@ namespace RyLib
             return Claim(owner, name, icon, true, PageKind.Map, visible);
         }
 
+        public Page MapPage(string owner, string name, string icon, Func<bool> visible, bool adminOnly)
+        {
+            return Claim(owner, name, icon, adminOnly, PageKind.Map, visible);
+        }
+
         internal Page Claim(string owner, string name, string icon, bool adminOnly, PageKind kind, Func<bool> visible)
         {
             if (!Owners.Valid(owner, "HeaderTab.Page")) return null;
@@ -391,13 +396,13 @@ namespace RyLib
 
             if (!Rows.Available)
             {
-                Add(Controls.Stepper(_owner, label, entry, step > 0f ? step : (max - min) / 10f, format, null));
+                Add(Controls.Stepper(_owner, label, entry, step > 0f ? step : (max - min) / 10f, format, null), Tooltip.Describe(entry));
                 return;
             }
 
-            Rows.Slider(_owner, label, RowParent(), min, max, step, format,
+            Tip(Rows.Slider(_owner, label, RowParent(), min, max, step, format,
                 delegate { return entry.Value; },
-                delegate(float value) { entry.Value = value; });
+                delegate(float value) { entry.Value = value; }), entry);
         }
 
         public void Slider(string label, ConfigEntry<int> entry, int min, int max)
@@ -406,13 +411,13 @@ namespace RyLib
 
             if (!Rows.Available)
             {
-                Add(Controls.StepperInt(_owner, label, entry, 1, min, max, null));
+                Add(Controls.StepperInt(_owner, label, entry, 1, min, max, null), Tooltip.Describe(entry));
                 return;
             }
 
-            Rows.Slider(_owner, label, RowParent(), min, max, 1f, "0",
+            Tip(Rows.Slider(_owner, label, RowParent(), min, max, 1f, "0",
                 delegate { return entry.Value; },
-                delegate(float value) { entry.Value = Mathf.RoundToInt(value); });
+                delegate(float value) { entry.Value = Mathf.RoundToInt(value); }), entry);
         }
 
         public void Dropdown<T>(string label, ConfigEntry<T> entry, Func<T, string> text = null) where T : struct, Enum
@@ -421,7 +426,7 @@ namespace RyLib
 
             if (!Rows.Available)
             {
-                Add(Controls.Cycle(_owner, label, entry, null, null, null));
+                Add(Controls.Cycle(_owner, label, entry, null, null, null), Tooltip.Describe(entry));
                 return;
             }
 
@@ -433,12 +438,12 @@ namespace RyLib
                 options.Add((text != null) ? Owners.Say(_owner, label, delegate { return text(value); }, value.ToString()) : value.ToString());
             }
 
-            Rows.Dropdown(_owner, label, RowParent(), options,
+            Tip(Rows.Dropdown(_owner, label, RowParent(), options,
                 delegate { return Array.IndexOf(values, entry.Value); },
                 delegate(int index)
                 {
                     if (index >= 0 && index < values.Length) entry.Value = (T)values.GetValue(index);
-                });
+                }), entry);
         }
 
         public void TextField(string label, ConfigEntry<string> entry)
@@ -451,9 +456,14 @@ namespace RyLib
                 return;
             }
 
-            Rows.Text(_owner, label, RowParent(),
+            Tip(Rows.Text(_owner, label, RowParent(),
                 delegate { return entry.Value ?? string.Empty; },
-                delegate(string value) { entry.Value = value; });
+                delegate(string value) { entry.Value = value; }), entry);
+        }
+
+        private static void Tip(Row row, ConfigEntryBase entry)
+        {
+            if (row != null) Tooltip.Attach(row.Root, Tooltip.Describe(entry));
         }
 
         private Transform RowParent()
@@ -465,37 +475,48 @@ namespace RyLib
         public void Toggle(string label, ConfigEntry<bool> entry, string icon = null)
         {
             if (string.IsNullOrEmpty(label) || entry == null) return;
-            Add(Controls.Toggle(_owner, label, entry, icon));
+            Add(Controls.Toggle(_owner, label, entry, icon), Tooltip.Describe(entry));
         }
 
         public void Cycle<T>(string label, ConfigEntry<T> entry, Func<T, string> text = null, Func<T, bool> isOn = null,
             string icon = null) where T : struct, Enum
         {
             if (string.IsNullOrEmpty(label) || entry == null) return;
-            Add(Controls.Cycle(_owner, label, entry, text, isOn, icon));
+            Add(Controls.Cycle(_owner, label, entry, text, isOn, icon), Tooltip.Describe(entry));
         }
 
         public void Stepper(string label, ConfigEntry<float> entry, float step, string format = "0.00", string icon = null)
         {
             if (string.IsNullOrEmpty(label) || entry == null || step <= 0f) return;
-            Add(Controls.Stepper(_owner, label, entry, step, format, icon));
+            Add(Controls.Stepper(_owner, label, entry, step, format, icon), Tooltip.Describe(entry));
         }
 
         public void Button(string label, Action onClick, string icon = null)
         {
+            Button(label, onClick, icon, null);
+        }
+
+        public void Button(string label, Action onClick, string icon, string tooltip)
+        {
             if (string.IsNullOrEmpty(label) || onClick == null) return;
-            Add(Controls.Button(_owner, label, onClick, icon));
+            Add(Controls.Button(_owner, label, onClick, icon), tooltip);
         }
 
         public void ConfirmButton(string label, Action onClick, string icon = null)
         {
-            if (string.IsNullOrEmpty(label) || onClick == null) return;
-            Add(Controls.ConfirmButton(_owner, label, onClick, icon));
+            ConfirmButton(label, onClick, icon, null);
         }
 
-        private void Add(ControlSpec spec)
+        public void ConfirmButton(string label, Action onClick, string icon, string tooltip)
+        {
+            if (string.IsNullOrEmpty(label) || onClick == null) return;
+            Add(Controls.ConfirmButton(_owner, label, onClick, icon), tooltip);
+        }
+
+        private void Add(ControlSpec spec, string tooltip)
         {
             Control control = Controls.Make(spec, _grid, Menu.ControlTemplate);
+            if (control != null) Tooltip.Attach(control.Root, tooltip);
             if (First == null) First = control;
         }
     }
