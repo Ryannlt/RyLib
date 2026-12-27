@@ -22,7 +22,7 @@ $Manifest   = Join-Path $PSScriptRoot 'manifest.json'
 & (Join-Path $PSScriptRoot 'build.ps1') -NoDeploy -ProfileName $ProfileName
 if (-not (Test-Path $Dll)) { throw "Build produced no $ModName.dll" }
 
-foreach ($f in @($Icon, $Manifest, (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'LICENSE'))) {
+foreach ($f in @($Icon, $Manifest, (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'LICENSE'), (Join-Path $PSScriptRoot 'LICENSE-EXCEPTIONS.md'))) {
     if (-not (Test-Path $f)) { throw "Missing packaging file: $f" }
 }
 
@@ -54,6 +54,7 @@ Copy-Item $Dll $pluginDir -Force
 Copy-Item $Icon $StageDir -Force
 Copy-Item (Join-Path $PSScriptRoot 'README.md') $StageDir -Force
 Copy-Item (Join-Path $PSScriptRoot 'LICENSE') $StageDir -Force
+Copy-Item (Join-Path $PSScriptRoot 'LICENSE-EXCEPTIONS.md') $StageDir -Force
 if (Test-Path (Join-Path $PSScriptRoot 'CHANGELOG.md')) {
     Copy-Item (Join-Path $PSScriptRoot 'CHANGELOG.md') $StageDir -Force
 }
