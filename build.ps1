@@ -44,6 +44,7 @@ $refs = @(
     (Join-Path $ManagedDir 'UnityEngine.UI.dll'),
     (Join-Path $ManagedDir 'UnityEngine.UIModule.dll'),
     (Join-Path $ManagedDir 'UnityEngine.PhysicsModule.dll'),
+    (Join-Path $ManagedDir 'UnityEngine.ParticleSystemModule.dll'),
     (Join-Path $ManagedDir 'UnityEngine.TerrainModule.dll'),
     (Join-Path $ManagedDir 'UnityEngine.ImageConversionModule.dll'),
     (Join-Path $ManagedDir 'UnityEngine.TextCoreFontEngineModule.dll'),
@@ -53,6 +54,9 @@ $refs = @(
     (Join-Path $ManagedDir 'HoldfastUtils.Runtime.dll'),
     (Join-Path $ManagedDir 'ScorableActions.Runtime.dll'),
     (Join-Path $ManagedDir 'uLink.Runtime.dll'),
+    (Join-Path $ManagedDir 'Boxophobic.AtmosphericHeightFog.Runtime.dll'),
+    (Join-Path $ManagedDir 'Boxophobic.Utils.Scripts.dll'),
+    (Join-Path $ManagedDir 'Unity.RenderPipelines.Universal.Runtime.dll'),
     (Join-Path $BepInExDir 'BepInEx.dll'),
     (Join-Path $BepInExDir '0Harmony.dll')
 )

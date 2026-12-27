@@ -28,6 +28,15 @@ namespace RyLib
             return icon;
         }
 
+        internal static void Prepare(ShipType type)
+        {
+            Sprite known;
+            if (Cache.TryGetValue(type, out known) && known != null) return;
+
+            Sprite icon = FromDetails(type);
+            if (icon != null) Cache[type] = icon;
+        }
+
         internal static void Retry()
         {
             Missing.Clear();

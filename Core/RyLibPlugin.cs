@@ -4,12 +4,12 @@ using BepInEx;
 using HarmonyLib;
 using UnityEngine.SceneManagement;
 
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace RyLib
 {
-    [BepInPlugin(Guid, "RyLib", "1.2.0")]
+    [BepInPlugin(Guid, "RyLib", "1.3.0")]
     public class RyLibPlugin : BaseUnityPlugin
     {
         public const string Guid = "com.ryannlt.rylib";
@@ -49,6 +49,7 @@ namespace RyLib
         internal void Tick()
         {
             GlowStyle.Poll();
+            GroundDetail.Tick();
             Menu.Tick();
             PlayerRow.Tick();
             World.Tick();

@@ -8,23 +8,15 @@ namespace RyLib
 {
     internal static class MapRender
     {
-        private const int LongSide = 8192;
-        private const int FallbackLongSide = 4096;
-        private const int Tiles = 2;
         private const float BattlePadShare = 0.15f;
         private const float BattlePadMinimum = 80f;
-        private const int Samples = 32;
         private const float Headroom = 150f;
-        private const float FieldOfView = 60f;
-        private const float CaptureLodBias = 4f;
+        private const float SettleSeconds = 1f;
+        private const float NoSignalSeconds = 45f;
+        private const float TerrainSwapSeconds = 10f;
 
-        private static readonly int[] HiddenLayers = { 5, 7, 8, 11, 12, 26, 29 };
-        private static readonly string[] HiddenLayerWords = { "player", "character", "actor", "ragdoll", "horse" };
         private static readonly List<Vector2> Points = new List<Vector2>();
         private static readonly List<Terrain> Chosen = new List<Terrain>();
-        private static readonly string[] FogKeywords = { "FOG_LINEAR", "FOG_EXP", "FOG_EXP2" };
-        private static readonly string[] MutedWords = { "distancefog", "depthoffield" };
-        private static readonly string[] MutedTypes = { "HeightFogGlobal", "HeightFogOverride", "VolumetricFog" };
 
         private static readonly AccessTools.FieldRef<UIMinimapPanelMapBorderAreaTrackingPointer, BoxCollider> BorderField =
             AccessTools.FieldRefAccess<UIMinimapPanelMapBorderAreaTrackingPointer, BoxCollider>("borderArea");
@@ -32,72 +24,126 @@ namespace RyLib
         internal enum State
         {
             Empty,
+            Working,
             Ready,
             Failed
         }
 
         internal static State Status;
-        internal static Texture2D Texture;
         internal static Rect Area;
         internal static Rect Battle;
         internal static float Top;
 
+        private static readonly List<MapTile> NoTiles = new List<MapTile>();
+
+        private static MapCapture _capture;
         private static float _bottom;
-        private static float _ground;
-        private static Color _flat;
-        private static int _side;
+        private static int _steppedFrame = -1;
+        private static float _loadedAt = -1f;
+        private static float _settledAt;
+        private static float _heldUntil;
+        private static RoundGameDetails _settledRound;
 
-        private enum Shot
+        internal static Texture Preview
         {
-            Done,
-            Flat,
-            Broken
+            get { return (_capture == null) ? null : _capture.Preview; }
         }
 
-        private sealed class Scene
+        internal static List<MapTile> Tiles
         {
-            public bool Fog;
-            public float Ambient;
-            public float LodBias;
-            public readonly List<string> Keywords = new List<string>();
-            public readonly List<Behaviour> Muted = new List<Behaviour>();
-            public readonly List<Terrain> Terrains = new List<Terrain>();
-            public readonly List<bool> Heightmaps = new List<bool>();
-            public readonly List<bool> Foliage = new List<bool>();
-            public readonly List<float> TreeDistances = new List<float>();
-            public readonly List<Renderer> Hidden = new List<Renderer>();
+            get { return (_capture == null) ? NoTiles : _capture.Tiles; }
         }
 
-        internal static void Request()
+        internal static void Tick()
+        {
+            if (_steppedFrame == Time.frameCount) return;
+            _steppedFrame = Time.frameCount;
+
+            if (!IsMapReady()) return;
+            Request();
+            Step();
+        }
+
+        private static bool IsMapReady()
+        {
+            if (!ClientHoldfastGameStateManager.Instance.LevelRunning)
+            {
+                _loadedAt = -1f;
+                return false;
+            }
+
+            if (_loadedAt < 0f) _loadedAt = Time.unscaledTime;
+            if (Time.unscaledTime < _heldUntil) return false;
+            if (_settledRound != null && _settledRound == CurrentRound()) return Time.unscaledTime - _settledAt > SettleSeconds;
+            return Time.unscaledTime - _loadedAt > NoSignalSeconds;
+        }
+
+        internal static RoundGameDetails CurrentRound()
+        {
+            ClientComponentReferenceManager client = ClientComponentReferenceManager.ClientInstance;
+            return (client == null || client.clientGameManager == null) ? null : client.clientGameManager.CurrentRoundGameDetails;
+        }
+
+        internal static void MarkSettled(RoundGameDetails round)
+        {
+            _settledRound = round;
+            _settledAt = Time.unscaledTime;
+            _heldUntil = 0f;
+        }
+
+        internal static void HoldForTerrainSwap()
+        {
+            _heldUntil = Time.unscaledTime + TerrainSwapSeconds;
+        }
+
+        private static void Request()
         {
             if (Status != State.Empty) return;
 
-            if (!Measure())
+            if (!MeasureSafely())
             {
                 Status = State.Failed;
                 Log.Warn("no map border or terrain was found, so the map shows a plain grid sized to the players.");
                 return;
             }
 
+            MapSpace space = new MapSpace();
+            space.Area = Area;
+            space.First = Battle.center;
+            space.Top = Top;
+            space.Bottom = _bottom;
+            _capture = new MapCapture(space);
+            Status = State.Working;
+        }
+
+        private static bool MeasureSafely()
+        {
             try
             {
-                Status = Capture() ? State.Ready : State.Failed;
+                return Measure();
             }
             catch (Exception error)
             {
-                Log.Error("the overhead map could not be rendered: " + error);
-                Status = State.Failed;
+                Log.Error("the map could not be measured: " + error);
+                return false;
             }
+        }
+
+        private static void Step()
+        {
+            if (_capture == null) return;
+
+            _capture.Step();
+            if (_capture.HasFailed) Status = State.Failed;
+            else if (_capture.IsShowable) Status = State.Ready;
         }
 
         internal static void Invalidate()
         {
-            if (Texture != null)
-            {
-                UnityEngine.Object.Destroy(Texture);
-                Texture = null;
-            }
-
+            if (_capture != null) _capture.Close();
+            _capture = null;
+            _loadedAt = -1f;
+            _settledRound = null;
             Status = State.Empty;
         }
 
@@ -151,7 +197,6 @@ namespace RyLib
             Area = new Rect(bounds.min.x - margin, bounds.min.z - margin, bounds.size.x + margin * 2f, bounds.size.z + margin * 2f);
             Top = Mathf.Max(top, bounds.max.y) + Headroom;
             _bottom = Mathf.Min(bounds.min.y, 0f) - 100f;
-            _ground = Ground(terrains, bounds.center.y);
             Battle = BattleArea();
             return true;
         }
@@ -307,471 +352,30 @@ namespace RyLib
                 into.Add(new Vector2(position.x, position.z));
             }
         }
+    }
 
-        private static float Ground(Terrain[] terrains, float fallback)
+    [HarmonyPatch(typeof(GameOptionsManagerCollection), nameof(GameOptionsManagerCollection.InitializeOnMap))]
+    internal static class MapSettledPatch
+    {
+        private static void Prefix(ref Action callback)
         {
-            float sum = 0f;
-            int count = 0;
-
-            for (int y = 0; y < 5; y++)
+            Action original = callback;
+            RoundGameDetails round = MapRender.CurrentRound();
+            MapRender.MarkSettled(null);
+            callback = delegate
             {
-                for (int x = 0; x < 5; x++)
-                {
-                    Vector3 point = new Vector3(Area.xMin + Area.width * (x + 0.5f) / 5f, 0f, Area.yMin + Area.height * (y + 0.5f) / 5f);
-                    for (int i = 0; i < terrains.Length; i++)
-                    {
-                        Terrain terrain = terrains[i];
-                        if (terrain == null || terrain.terrainData == null) continue;
-
-                        Vector3 origin = terrain.transform.position;
-                        Vector3 size = terrain.terrainData.size;
-                        if (point.x < origin.x || point.z < origin.z || point.x > origin.x + size.x || point.z > origin.z + size.z) continue;
-
-                        sum += terrain.SampleHeight(point) + origin.y;
-                        count++;
-                        break;
-                    }
-                }
-            }
-
-            return (count > 0) ? sum / count : fallback;
+                MapRender.MarkSettled(round);
+                if (original != null) original();
+            };
         }
+    }
 
-        private static bool Capture()
+    [HarmonyPatch(typeof(GraphicsOptionsManager), nameof(GraphicsOptionsManager.ReplaceMicroSplatData))]
+    internal static class TerrainSwapPatch
+    {
+        private static void Prefix(bool switchMicroSplat)
         {
-            Scene scene = Prepare();
-            try
-            {
-                if (Shoot(true))
-                {
-                    Log.Info("map rendered: " + Area.width.ToString("0") + " x " + Area.height.ToString("0") + " m at " + _side + " px, perspective, " +
-                             "average color " + _flat + ", muted " + Describe(scene) + ", hid " + scene.Hidden.Count + " renderers.");
-                    return true;
-                }
-
-                if (Shoot(false))
-                {
-                    Log.Info("map rendered: " + Area.width.ToString("0") + " x " + Area.height.ToString("0") + " m at " + _side + " px, orthographic, " +
-                             "average color " + _flat + ", muted " + Describe(scene) + ".");
-                    return true;
-                }
-
-                Log.Warn("the overhead map came back as one flat color both ways (color " + _flat + ", culling mask 0x" +
-                         Mask().ToString("X8") + ", muted " + Describe(scene) + "), so the map shows a plain grid instead.");
-                return false;
-            }
-            finally
-            {
-                Restore(scene);
-            }
-        }
-
-        private static Scene Prepare()
-        {
-            Scene scene = new Scene();
-
-            scene.Fog = RenderSettings.fog;
-            scene.Ambient = RenderSettings.ambientIntensity;
-            scene.LodBias = QualitySettings.lodBias;
-            RenderSettings.fog = false;
-            RenderSettings.ambientIntensity = Mathf.Max(RenderSettings.ambientIntensity, 1f);
-            QualitySettings.lodBias = Mathf.Max(QualitySettings.lodBias, CaptureLodBias);
-
-            for (int i = 0; i < FogKeywords.Length; i++)
-            {
-                if (!Shader.IsKeywordEnabled(FogKeywords[i])) continue;
-                Shader.DisableKeyword(FogKeywords[i]);
-                scene.Keywords.Add(FogKeywords[i]);
-            }
-
-            MonoBehaviour[] behaviors = UnityEngine.Object.FindObjectsOfType<MonoBehaviour>();
-            for (int i = 0; i < behaviors.Length; i++)
-            {
-                MonoBehaviour behavior = behaviors[i];
-                if (behavior == null || !behavior.enabled) continue;
-                if (!MutedType(behavior.GetType().Name) && !Muted(behavior.GetType().Name) && !Muted(behavior.gameObject.name)) continue;
-
-                behavior.enabled = false;
-                scene.Muted.Add(behavior);
-            }
-
-            HideMovers(scene);
-            HideEffects(scene);
-
-            Terrain[] terrains = Terrain.activeTerrains;
-            for (int i = 0; i < terrains.Length; i++)
-            {
-                Terrain terrain = terrains[i];
-                if (terrain == null) continue;
-
-                scene.Terrains.Add(terrain);
-                scene.Heightmaps.Add(terrain.drawHeightmap);
-                scene.Foliage.Add(terrain.drawTreesAndFoliage);
-                scene.TreeDistances.Add(terrain.treeDistance);
-                terrain.drawHeightmap = true;
-                terrain.drawTreesAndFoliage = true;
-                terrain.treeDistance = Mathf.Max(terrain.treeDistance, 5000f);
-            }
-
-            return scene;
-        }
-
-        private static void Restore(Scene scene)
-        {
-            RenderSettings.fog = scene.Fog;
-            RenderSettings.ambientIntensity = scene.Ambient;
-            QualitySettings.lodBias = scene.LodBias;
-
-            for (int i = 0; i < scene.Keywords.Count; i++) Shader.EnableKeyword(scene.Keywords[i]);
-
-            for (int i = 0; i < scene.Muted.Count; i++)
-            {
-                if (scene.Muted[i] != null) scene.Muted[i].enabled = true;
-            }
-
-            for (int i = 0; i < scene.Hidden.Count; i++)
-            {
-                if (scene.Hidden[i] != null) scene.Hidden[i].enabled = true;
-            }
-
-            for (int i = 0; i < scene.Terrains.Count; i++)
-            {
-                Terrain terrain = scene.Terrains[i];
-                if (terrain == null) continue;
-
-                terrain.drawHeightmap = scene.Heightmaps[i];
-                terrain.drawTreesAndFoliage = scene.Foliage[i];
-                terrain.treeDistance = scene.TreeDistances[i];
-            }
-        }
-
-        private static void HideMovers(Scene scene)
-        {
-            ClientComponentReferenceManager client = ClientComponentReferenceManager.ClientInstance;
-            if (client == null) return;
-
-            ClientRoundPlayerManager players = client.clientRoundPlayerManager;
-            if (players != null)
-            {
-                List<ClientRoundPlayerProxy> remotes = players.roundPlayersList;
-                for (int i = 0; i < remotes.Count; i++)
-                {
-                    if (remotes[i] != null) Hide(scene, remotes[i].PlayerObject);
-                }
-
-                if (players.LocalPlayer != null) Hide(scene, players.LocalPlayer.PlayerObject);
-            }
-
-            if (client.clientVehicleManager != null && client.clientVehicleManager.RoundVehicles != null)
-            {
-                foreach (RoundVehicleRepresentation vehicle in client.clientVehicleManager.RoundVehicles.Values)
-                {
-                    if (vehicle != null) Hide(scene, vehicle.VehicleObject);
-                }
-            }
-
-            if (client.clientShipManager != null)
-            {
-                dfList<RoundShipRepresentation> ships = client.clientShipManager.GetAllRoundShips();
-                if (ships != null)
-                {
-                    for (int i = 0; i < ships.Count; i++)
-                    {
-                        RoundShipRepresentation ship = ships[i];
-                        if (ship == null || ship.ShipObject == null) continue;
-
-                        Hide(scene, ship.ShipObject);
-
-                        SmoothMover smoother = ship.ShipObject.GetComponent<SmoothMover>();
-                        if (smoother != null && smoother.smoothedBody != null) Hide(scene, smoother.smoothedBody.gameObject);
-
-                        ShipCommon common = ship.ShipCommon;
-                        if (common != null && common.walkablePlatformColliderGroup != null)
-                        {
-                            Hide(scene, common.walkablePlatformColliderGroup.dynamicColliderObject);
-                        }
-                    }
-
-                    ships.Release();
-                }
-            }
-        }
-
-        private static void HideEffects(Scene scene)
-        {
-            Renderer[] renderers = UnityEngine.Object.FindObjectsOfType<Renderer>();
-            for (int i = 0; i < renderers.Length; i++)
-            {
-                Renderer renderer = renderers[i];
-                if (renderer == null || !renderer.enabled) continue;
-
-                string type = renderer.GetType().Name;
-                if (type != "ParticleSystemRenderer" && type != "TrailRenderer") continue;
-
-                renderer.enabled = false;
-                scene.Hidden.Add(renderer);
-            }
-        }
-
-        private static void Hide(Scene scene, GameObject root)
-        {
-            if (root == null) return;
-
-            Renderer[] renderers = root.GetComponentsInChildren<Renderer>(true);
-            for (int i = 0; i < renderers.Length; i++)
-            {
-                Renderer renderer = renderers[i];
-                if (renderer == null || !renderer.enabled) continue;
-
-                renderer.enabled = false;
-                scene.Hidden.Add(renderer);
-            }
-        }
-
-        private static string Describe(Scene scene)
-        {
-            if (scene.Muted.Count == 0) return "nothing";
-
-            List<string> names = new List<string>();
-            for (int i = 0; i < scene.Muted.Count; i++)
-            {
-                if (scene.Muted[i] == null) continue;
-
-                string name = scene.Muted[i].GetType().Name;
-                if (!names.Contains(name)) names.Add(name);
-            }
-
-            return scene.Muted.Count + " (" + string.Join(", ", names.ToArray()) + ")";
-        }
-
-        private static bool MutedType(string name)
-        {
-            for (int i = 0; i < MutedTypes.Length; i++)
-            {
-                if (name == MutedTypes[i]) return true;
-            }
-
-            return false;
-        }
-
-        private static bool Muted(string name)
-        {
-            if (string.IsNullOrEmpty(name)) return false;
-
-            string flat = name.ToLowerInvariant().Replace(" ", string.Empty).Replace("_", string.Empty);
-            for (int i = 0; i < MutedWords.Length; i++)
-            {
-                if (flat.Contains(MutedWords[i])) return true;
-            }
-
-            return false;
-        }
-
-        private static bool Shoot(bool perspective)
-        {
-            if (SystemInfo.maxTextureSize >= LongSide)
-            {
-                Shot shot = ShootSafely(perspective, LongSide, Tiles);
-                if (shot != Shot.Broken) return shot == Shot.Done;
-            }
-
-            return ShootSafely(perspective, FallbackLongSide, 1) == Shot.Done;
-        }
-
-        private static Shot ShootSafely(bool perspective, int longSide, int tiles)
-        {
-            try
-            {
-                return ShootAt(perspective, longSide, tiles);
-            }
-            catch (Exception error)
-            {
-                Log.Warn("the " + longSide + " px map render failed: " + error.Message);
-                return Shot.Broken;
-            }
-        }
-
-        private static Shot ShootAt(bool perspective, int longSide, int tiles)
-        {
-            int step = 4 * tiles;
-            int width;
-            int height;
-            if (Area.width >= Area.height)
-            {
-                width = longSide;
-                height = Mathf.Max(64, Mathf.RoundToInt(longSide * Area.height / Area.width / step) * step);
-            }
-            else
-            {
-                height = longSide;
-                width = Mathf.Max(64, Mathf.RoundToInt(longSide * Area.width / Area.height / step) * step);
-            }
-
-            int tileWidth = width / tiles;
-            int tileHeight = height / tiles;
-
-            RenderTexture target = RenderTexture.GetTemporary(tileWidth, tileHeight, 24, RenderTextureFormat.ARGB32);
-            RenderTexture previous = RenderTexture.active;
-            GameObject host = new GameObject("RyLib_MapCamera");
-            host.transform.SetParent(World.Root, false);
-            Texture2D copy = null;
-
-            try
-            {
-                Camera camera = host.AddComponent<Camera>();
-                camera.enabled = false;
-                Setup(camera, perspective);
-                camera.targetTexture = target;
-
-                float near = camera.nearClipPlane;
-                float far = camera.farClipPlane;
-                float halfHeight = perspective ? near * Mathf.Tan(camera.fieldOfView * 0.5f * Mathf.Deg2Rad) : camera.orthographicSize;
-                float halfWidth = halfHeight * (Area.width / Area.height);
-
-                copy = new Texture2D(width, height, TextureFormat.RGB24, true);
-                copy.name = "RyLib Map";
-
-                for (int row = 0; row < tiles; row++)
-                {
-                    for (int column = 0; column < tiles; column++)
-                    {
-                        float left = -halfWidth + 2f * halfWidth * column / tiles;
-                        float right = left + 2f * halfWidth / tiles;
-                        float bottom = -halfHeight + 2f * halfHeight * row / tiles;
-                        float top = bottom + 2f * halfHeight / tiles;
-
-                        if (tiles > 1)
-                        {
-                            camera.projectionMatrix = perspective
-                                ? Matrix4x4.Frustum(left, right, bottom, top, near, far)
-                                : Matrix4x4.Ortho(left, right, bottom, top, near, far);
-                        }
-
-                        camera.Render();
-                        camera.Render();
-
-                        RenderTexture.active = target;
-                        copy.ReadPixels(new Rect(0f, 0f, tileWidth, tileHeight), column * tileWidth, row * tileHeight, false);
-                        RenderTexture.active = previous;
-                    }
-                }
-
-                if (Uniform(copy, width, height))
-                {
-                    UnityEngine.Object.Destroy(copy);
-                    copy = null;
-                    return Shot.Flat;
-                }
-
-                copy.Apply(true, false);
-                copy.Compress(false);
-                copy.Apply(false, true);
-                if (Texture != null) UnityEngine.Object.Destroy(Texture);
-                Texture = copy;
-                copy = null;
-                _side = Mathf.Max(width, height);
-                return Shot.Done;
-            }
-            finally
-            {
-                RenderTexture.active = previous;
-                if (copy != null) UnityEngine.Object.Destroy(copy);
-                UnityEngine.Object.Destroy(host);
-                RenderTexture.ReleaseTemporary(target);
-            }
-        }
-
-        private static void Setup(Camera camera, bool perspective)
-        {
-            Camera main = GameView.ActiveCamera;
-            if (main != null)
-            {
-                camera.renderingPath = main.renderingPath;
-                camera.allowHDR = main.allowHDR;
-            }
-
-            camera.allowMSAA = false;
-            camera.useOcclusionCulling = false;
-            camera.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.DepthNormals;
-            camera.clearFlags = CameraClearFlags.SolidColor;
-            camera.backgroundColor = new Color(0.15f, 0.25f, 0.35f, 1f);
-            camera.cullingMask = Mask();
-            camera.aspect = Area.width / Area.height;
-            camera.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
-
-            float half = Area.height * 0.5f;
-            if (perspective)
-            {
-                float lift = half / Mathf.Tan(FieldOfView * 0.5f * Mathf.Deg2Rad);
-                float fov = FieldOfView;
-                if (_ground + lift < Top)
-                {
-                    lift = Top - _ground;
-                    fov = 2f * Mathf.Atan(half / lift) * Mathf.Rad2Deg;
-                }
-
-                camera.orthographic = false;
-                camera.fieldOfView = fov;
-                camera.transform.position = new Vector3(Area.center.x, _ground + lift, Area.center.y);
-                camera.nearClipPlane = 5f;
-                camera.farClipPlane = lift + (_ground - _bottom) + 50f;
-                return;
-            }
-
-            camera.orthographic = true;
-            camera.orthographicSize = half;
-            camera.transform.position = new Vector3(Area.center.x, Top, Area.center.y);
-            camera.nearClipPlane = 1f;
-            camera.farClipPlane = Top - _bottom;
-        }
-
-        private static int Mask()
-        {
-            int mask = ~0;
-            for (int i = 0; i < HiddenLayers.Length; i++) mask &= ~(1 << HiddenLayers[i]);
-
-            for (int layer = 0; layer < 32; layer++)
-            {
-                string name = LayerMask.LayerToName(layer);
-                if (string.IsNullOrEmpty(name)) continue;
-
-                string lower = name.ToLowerInvariant();
-                for (int i = 0; i < HiddenLayerWords.Length; i++)
-                {
-                    if (lower.Contains(HiddenLayerWords[i])) mask &= ~(1 << layer);
-                }
-            }
-
-            return mask;
-        }
-
-        private static bool Uniform(Texture2D copy, int width, int height)
-        {
-            Color[] samples = new Color[Samples * Samples];
-            Color mean = Color.clear;
-
-            for (int y = 0; y < Samples; y++)
-            {
-                for (int x = 0; x < Samples; x++)
-                {
-                    Color color = copy.GetPixel((x * 2 + 1) * width / (Samples * 2), (y * 2 + 1) * height / (Samples * 2));
-                    samples[y * Samples + x] = color;
-                    mean += color;
-                }
-            }
-
-            mean /= samples.Length;
-            _flat = mean;
-
-            int different = 0;
-            for (int i = 0; i < samples.Length; i++)
-            {
-                Color color = samples[i];
-                float delta = Mathf.Abs(color.r - mean.r) + Mathf.Abs(color.g - mean.g) + Mathf.Abs(color.b - mean.b);
-                if (delta > 0.06f) different++;
-            }
-
-            return different < samples.Length / 30;
+            if (switchMicroSplat) MapRender.HoldForTerrainSwap();
         }
     }
 }

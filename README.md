@@ -30,7 +30,7 @@ Reference `RyLib.dll`, add the dependency, and register in your plugin's `Awake`
 
 ```csharp
 [BepInPlugin(Guid, "MyMod", "1.0.0")]
-[BepInDependency(RyLib.RyLibPlugin.Guid, "1.2.0")]
+[BepInDependency(RyLib.RyLibPlugin.Guid, "1.3.0")]
 public class MyMod : BaseUnityPlugin
 {
     public const string Guid = "com.example.mymod";
@@ -42,7 +42,7 @@ public class MyMod : BaseUnityPlugin
 }
 ```
 
-Add `"Ryanlt-RyLib-1.2.0"` to the dependencies in `manifest.json`.
+Add `"Ryanlt-RyLib-1.3.0"` to the dependencies in `manifest.json`.
 
 ### Conventions
 
@@ -253,6 +253,9 @@ class icons, the minimap officer marker and ability icons.
 
 The image covers the terrains that hold the spawns and capture points, so decoration terrains around a map are
 left out. Players, horses, ships, smoke and other particle effects are hidden while the image is taken.
+The image looks straight down. RyLib starts it once the game has finished setting up the map, for players who can see
+the page. It sharpens over a few seconds, starting with the battle area. The image is kept in memory until the next
+round and is never saved to disk.
 **Battle Area** frames the live spawn positions and capture points, read each time it is pressed. **Whole Map**
 shows the full image.
 
@@ -323,7 +326,7 @@ A map page only updates while it is open.
 | `TextIcons.Tag(string gameSprite)` | A `<sprite>` tag that draws the named game sprite in TextMeshPro text, tinted by the text color. Returns `null` while the sprite is not loaded. A failed sprite is retried after ten seconds. |
 | `TextIcons.Swatch()` | A `<sprite>` tag for a rounded square, for color keys. Wrap it in a `<color>` tag to set its color. |
 | `StockIcon` | Names of P menu sprites for the `icon` parameters. |
-| `MapStyle.IconSize`, `MapStyle.ShowShips`, `MapStyle.HideCrew`, `GlowStyle` | RyLib's own config entries, for mods that show them on a page. |
+| `MapStyle.IconSize`, `MapStyle.ShowShips`, `MapStyle.HideCrew`, `MapStyle.SharpGround`, `GlowStyle` | RyLib's own config entries, for mods that show them on a page. |
 
 ## Settings
 
@@ -339,6 +342,7 @@ The config file is `BepInEx\config\com.ryannlt.rylib.cfg`. Changes to the file a
 | `[Map] IconSize` | `22` | Size of the class icons on map pages, in pixels. |
 | `[Map] ShowShips` | `true` | Draws ships and boats on map pages. |
 | `[Map] HideCrew` | `true` | Hides the players aboard a ship. They are listed when the ship is selected. |
+| `[Map] SharpGround` | `false` | Draws distant ground in full shape while you play, so it stops covering rivers and lakes. Costs some frame rate. Map pages always use it for their image. |
 
 ## Building
 

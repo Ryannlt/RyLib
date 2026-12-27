@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using HoldfastGame;
@@ -49,6 +50,14 @@ namespace RyLib
         private const string GasMask = "#gas-mask.png";
         private const string SailorHat = "#sailor-hat.png";
         private const string TextGlyph = "tmp:";
+        private const int NamesPerFrame = 2000;
+
+        private sealed class LoadedArt
+        {
+            public readonly Dictionary<string, Sprite> Sprites = new Dictionary<string, Sprite>(StringComparer.Ordinal);
+            public readonly Dictionary<string, Texture2D> Textures = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
+            public List<TMP_SpriteAsset> GlyphAssets;
+        }
 
         private sealed class Entry
         {
@@ -199,6 +208,69 @@ namespace RyLib
             return (entry.Icon != null) ? entry.Icon : Glyphs.Class(entry.Fallback);
         }
 
+        internal static IEnumerator Prepare()
+        {
+            if (Array.TrueForAll(Entries, IsSettled)) yield break;
+
+            LoadedArt art = new LoadedArt();
+            IEnumerator search = Collect(art.Sprites);
+            while (search.MoveNext()) yield return null;
+
+            search = Collect(art.Textures);
+            while (search.MoveNext()) yield return null;
+
+            art.GlyphAssets = GlyphAssets();
+            yield return null;
+
+            for (int i = 0; i < Entries.Length; i++)
+            {
+                Entry entry = Entries[i];
+                if (IsSettled(entry)) continue;
+
+                entry.Icon = Early(entry, art);
+                entry.Tried = entry.Icon != null;
+                yield return null;
+            }
+        }
+
+        private static bool IsSettled(Entry entry)
+        {
+            return entry.Tried || entry.Source == null;
+        }
+
+        private static IEnumerator Collect<T>(Dictionary<string, T> found) where T : UnityEngine.Object
+        {
+            HashSet<string> sources = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < Entries.Length; i++)
+            {
+                if (!IsSettled(Entries[i])) sources.Add(Entries[i].Source);
+            }
+
+            T[] all = Resources.FindObjectsOfTypeAll<T>();
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (i % NamesPerFrame == 0) yield return null;
+                if (all[i] == null) continue;
+
+                string name = all[i].name;
+                if (sources.Contains(name)) found[name] = all[i];
+            }
+        }
+
+        private static Sprite Early(Entry entry, LoadedArt art)
+        {
+            if (entry.Source[0] == '#') return Embedded(entry.Source.Substring(1), entry);
+            if (entry.Source.StartsWith(TextGlyph, StringComparison.Ordinal)) return FindGlyph(entry.Source.Substring(TextGlyph.Length), entry, art.GlyphAssets);
+
+            Sprite icon = Convert(MinimapSprite(entry.Source), entry);
+            Sprite sprite;
+            if (icon == null && art.Sprites.TryGetValue(entry.Source, out sprite)) icon = Convert(sprite, entry);
+
+            Texture2D texture;
+            if (icon == null && art.Textures.TryGetValue(entry.Source, out texture) && texture != null) icon = Convert(texture, entry);
+            return icon;
+        }
+
         internal static void Retry()
         {
             for (int i = 0; i < Entries.Length; i++)
@@ -328,15 +400,31 @@ namespace RyLib
 
         private static Sprite TextSprite(string name, Entry entry)
         {
+            Sprite icon = FindGlyph(name, entry, GlyphAssets());
+            if (icon != null) return icon;
+
+            Log.Warn("map icon '" + name + "' for " + entry.Label + " is not in any loaded text sprite asset, so it is drawn as a " +
+                     entry.Fallback.ToString().ToLowerInvariant() + " until the next round.");
+            return null;
+        }
+
+        private static List<TMP_SpriteAsset> GlyphAssets()
+        {
             List<TMP_SpriteAsset> assets = new List<TMP_SpriteAsset>();
             Collect(TMP_Settings.defaultSpriteAsset, assets);
 
             TMP_SpriteAsset[] loaded = Resources.FindObjectsOfTypeAll<TMP_SpriteAsset>();
             for (int i = 0; i < loaded.Length; i++) Collect(loaded[i], assets);
+            return assets;
+        }
 
+        private static Sprite FindGlyph(string name, Entry entry, List<TMP_SpriteAsset> assets)
+        {
             for (int i = 0; i < assets.Count; i++)
             {
                 TMP_SpriteAsset asset = assets[i];
+                if (asset == null) continue;
+
                 List<TMP_SpriteCharacter> characters = asset.spriteCharacterTable;
                 if (characters == null) continue;
 
@@ -363,8 +451,6 @@ namespace RyLib
                 }
             }
 
-            Log.Warn("map icon '" + name + "' for " + entry.Label + " is not in any loaded text sprite asset, so it is drawn as a " +
-                     entry.Fallback.ToString().ToLowerInvariant() + " until the next round.");
             return null;
         }
 

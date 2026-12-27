@@ -191,6 +191,8 @@ namespace RyLib
         private readonly RectTransform _frame;
         private readonly RawImage _image;
         private readonly AspectRatioFitter _fitter;
+        private readonly RectTransform _tileRoot;
+        private readonly List<RawImage> _tiles = new List<RawImage>();
         private readonly RectTransform _shipRoot;
         private readonly RectTransform _dotRoot;
         private readonly RectTransform _overlayRoot;
@@ -283,6 +285,7 @@ namespace RyLib
 
             imageHost.AddComponent<MapSurface>().View = this;
 
+            _tileRoot = Layer("Tiles", _image.rectTransform);
             _shipRoot = Layer("Ships", _image.rectTransform);
             _dotRoot = Layer("Dots", _image.rectTransform);
             _overlayRoot = Layer("Overlays", _image.rectTransform);
@@ -400,6 +403,7 @@ namespace RyLib
 
                 view.SendPending();
                 if (view._showing) view.Update();
+                else if (view._page.Visible) MapRender.Tick();
             }
         }
 
@@ -414,7 +418,6 @@ namespace RyLib
                 return;
             }
 
-            MapRender.Request();
             _nextRefresh = 0f;
             _nextFill = 0f;
             _nextCount = 0f;
@@ -431,12 +434,27 @@ namespace RyLib
             _view = FullView;
             _shown = (MapRender.State)(-1);
             if (_image != null) _image.texture = null;
+            ShowTiles();
 
             foreach (KeyValuePair<int, Dot> pair in _dots) Park(pair.Value);
             _dots.Clear();
             foreach (KeyValuePair<int, ShipDot> pair in _ships) ParkShip(pair.Value);
             _ships.Clear();
             _crewOf.Clear();
+
+            ClearPicks();
+            ClassIcons.Retry();
+            ShipIcons.Retry();
+            _nextAvailable = 0f;
+            StopSending();
+            HideMark(_selectMark);
+            HideMark(_selfMark);
+            HideMark(_targetMark);
+            if (_buttons != null) ShowSelection();
+        }
+
+        private void ClearPicks()
+        {
             _selected = -1;
             _selfId = -1;
             _slayArmed = -1;
@@ -446,14 +464,11 @@ namespace RyLib
             _removeArmed = -1;
             _team = FactionCountry.None;
             _targetUntil = 0f;
-            ClassIcons.Retry();
-            ShipIcons.Retry();
-            _nextAvailable = 0f;
-            StopSending();
-            if (_selectMark != null) _selectMark.gameObject.SetActive(false);
-            if (_selfMark != null) _selfMark.gameObject.SetActive(false);
-            if (_targetMark != null) _targetMark.gameObject.SetActive(false);
-            if (_buttons != null) ShowSelection();
+        }
+
+        private static void HideMark(Component mark)
+        {
+            if (mark != null) mark.gameObject.SetActive(false);
         }
 
         private void Update()
@@ -630,28 +645,62 @@ namespace RyLib
 
         private void Sync()
         {
-            if (MapRender.Status == MapRender.State.Empty) MapRender.Request();
+            MapRender.Tick();
+            ShowTiles();
 
             MapRender.State state = MapRender.Status;
             if (state == _shown && _hasArea) return;
             _shown = state;
 
-            switch (state)
-            {
-                case MapRender.State.Ready:
-                    _image.texture = MapRender.Texture;
-                    _grid = false;
-                    UseArea(MapRender.Area);
-                    break;
+            if (state == MapRender.State.Failed && _hasArea) return;
 
-                case MapRender.State.Failed:
-                    if (_hasArea) break;
-                    _image.texture = Glyphs.Grid;
-                    _grid = true;
-                    if (MapRender.Area.width > 1f && MapRender.Area.height > 1f) UseArea(MapRender.Area);
-                    else PlayerArea();
-                    break;
+            bool isReady = state == MapRender.State.Ready;
+            _image.texture = isReady ? MapRender.Preview : Glyphs.Grid;
+            if (state == MapRender.State.Empty) return;
+
+            _grid = !isReady;
+            if (state != MapRender.State.Failed || HasRenderArea()) UseArea(MapRender.Area);
+            else PlayerArea();
+        }
+
+        private static bool HasRenderArea()
+        {
+            return MapRender.Area.width > 1f && MapRender.Area.height > 1f;
+        }
+
+        private bool IsCloseUp()
+        {
+            Canvas canvas = _image.canvas;
+            if (canvas == null) return false;
+
+            Vector2 size = _image.rectTransform.rect.size * canvas.rootCanvas.scaleFactor;
+            return Mathf.Max(size.x / _view.width, size.y / _view.height) > MapPieces.TileSide;
+        }
+
+        private void ShowTiles()
+        {
+            if (_image == null || _tileRoot == null) return;
+
+            _tileRoot.gameObject.SetActive(IsCloseUp());
+
+            List<MapTile> tiles = MapRender.Tiles;
+            for (int i = _tiles.Count; i < tiles.Count; i++) _tiles.Add(Layer("Tile", _tileRoot).gameObject.AddComponent<RawImage>());
+
+            for (int i = 0; i < _tiles.Count; i++)
+            {
+                RawImage image = _tiles[i];
+                image.enabled = i < tiles.Count;
+                image.texture = image.enabled ? tiles[i].Texture : null;
+                if (image.enabled) PlaceTile(image, tiles[i].Share);
             }
+        }
+
+        private void PlaceTile(RawImage image, Rect share)
+        {
+            Rect place = MapTiles.InView(_view, share);
+            image.raycastTarget = false;
+            image.rectTransform.anchorMin = place.min;
+            image.rectTransform.anchorMax = place.max;
         }
 
         private void UseArea(Rect area)
@@ -734,6 +783,8 @@ namespace RyLib
             {
                 _image.uvRect = _view;
             }
+
+            ShowTiles();
 
             _nextRefresh = 0f;
             _nextFill = 0f;

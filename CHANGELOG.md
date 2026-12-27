@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.0
+
+- **Map pages open without a long freeze.** A quick image shows first, then sharp pieces replace it over a few
+  seconds, starting with the battle area. The finished image is still 8192 pixels on the long side.
+- **The map image is ready early.** It is taken as soon as a map loads, instead of when the page is first opened.
+- **Straight-down map image.** Buildings no longer lean near the edges of large maps, and players and ships line up
+  with the image at any height.
+- **Coasts and rivers match the ground.** The whole map is drawn at full terrain detail, so coastlines keep their shape
+  and narrow rivers show when zoomed out.
+- **Zooming keeps the same image.** The zoomed-out image is made from the sharp pieces, so nothing changes shape or
+  disappears as you zoom.
+- **Sharp ground while you play.** `[Map] SharpGround` stops distant ground from covering rivers and lakes. Off by
+  default, since it costs some frame rate.
+- **Map icons are ready early.** They are prepared while the map loads instead of when the page is first opened.
+- **Overlay left out.** World rings, beams and labels are no longer caught in the map image.
+
 ## 1.2.0
 
 - **Ships on map pages.**
